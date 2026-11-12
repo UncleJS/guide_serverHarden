@@ -1,0 +1,5 @@
+# Files that never go into a build context.
+.git
+.env
+*.secrets
+*.log

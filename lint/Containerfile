@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+# Lint image: the build fails if a check fails. No bind mounts: the source is copied in.
+# Use: scripts/lint.sh
+# Stages: shellcheck (the *.sh files) and markdown (markdownlint-cli2 with .markdownlint-cli2.yaml).
+# The image tags come from scripts/common.sh: scripts/lint.sh gives them as build arguments.
+# The build arguments have no default value, so a build without them fails.
+
+ARG IMAGE_SHELLCHECK
+ARG IMAGE_MARKDOWNLINT
+
+FROM ${IMAGE_SHELLCHECK} AS shellcheck
+WORKDIR /src
+COPY server/ server/
+COPY scripts/ scripts/
+COPY tests/ tests/
+# -x follows "source". -P SCRIPTDIR finds the sourced file next to the script.
+# 1. All levels: the scripts that a person runs. scripts/*.sh includes the library
+#    scripts/common.sh: it has a "disable=SC2034" line for its shared values.
+# 2. The library server/common.sh, read alone: level "warning", and without SC2034
+#    ("appears unused"). Read alone, shellcheck cannot see that immediate.sh, scan.sh
+#    and remediate.sh use the values of the library. Step 1 does not report the problems of
+#    a sourced file, so step 2 is necessary.
+RUN shellcheck -x -P SCRIPTDIR server/immediate.sh server/scan.sh server/remediate.sh scripts/*.sh tests/*.sh \
+    && shellcheck -x -P SCRIPTDIR -S warning -e SC2034 server/common.sh \
+    && touch /tmp/ok-shellcheck
+
+FROM ${IMAGE_MARKDOWNLINT} AS markdown
+WORKDIR /src
+COPY . .
+RUN markdownlint-cli2 "**/*.md" && touch /tmp/ok-markdown
+
+FROM scratch AS all
+COPY --from=shellcheck /tmp/ok-shellcheck /
+COPY --from=markdown /tmp/ok-markdown /

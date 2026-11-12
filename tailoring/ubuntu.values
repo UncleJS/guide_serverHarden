@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+# Values of Ubuntu that are different from the CIS Level 1 Server profile.
+# One line name=value for each variable, without the prefix xccdf_org.ssgproject.content_value_.
+# Write the reason as a comment on the same line. A value must not contain spaces.
+
+var_network_filtering_service=ufw   # Chapter 01 uses ufw. The default value is nftables. With nftables, the fix script removes ufw.

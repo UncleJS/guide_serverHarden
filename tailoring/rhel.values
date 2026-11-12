@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+# Values of the RHEL family that are different from the CIS Level 1 Server profile.
+# One line name=value for each variable, without the prefix xccdf_org.ssgproject.content_value_.
+# Write the reason as a comment on the same line. A value must not contain spaces.
+#
+# This file has no values. The values of the profile are correct for this guide:
+# firewalld is the firewall, chrony is the time service, faillock locks an account after 5 failures,
+# the shell timeout is 15 minutes and the umask is 027.
+# Example of a line:
+# var_accounts_tmout=1800   # 30 minutes, because <reason>

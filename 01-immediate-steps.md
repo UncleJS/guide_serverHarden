@@ -1,0 +1,1179 @@
+# Chapter 01: Immediate steps
+
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE) [![Language: ASD-STE100](https://img.shields.io/badge/Language-ASD--STE100-blue.svg)](https://www.asd-ste100.org/)
+
+Do the steps of this chapter on the first day, before the server has an application or data.
+A hosting provider makes its image for an easy first login, not for safety.
+
+These are the typical gaps of a provider image:
+
+- The user `root` can log in through SSH with a password. The provider sent that password by e-mail.
+- A cloud-init file sets the password login of SSH to on again.
+- No firewall operates. Often, there are no rules for IPv6.
+- Security updates are not automatic.
+- SELinux is disabled on some AlmaLinux images.
+- The file `/root/.ssh/authorized_keys` contains keys that you do not know.
+- Agents of the provider run on the server.
+- Services that are not necessary are open, for example `rpcbind` and `cockpit`.
+- The server has no swap.
+- The time zone is a local time zone, not UTC.
+- The journal is not persistent.
+
+Rules for this chapter:
+
+- Run the commands on the server as `root`, unless the text says "on your computer".
+- After step 4, `root` cannot log in through SSH. Then log in as the admin user and run `sudo -i`.
+- "RHEL family" is AlmaLinux, Rocky Linux and RHEL, versions 9 and 10. "Ubuntu" is Ubuntu 24.04 LTS and 26.04 LTS.
+- Replace the values in `<...>` with your own values. `<admin>` and `<name>` are the name of the admin user. `<server>` is the address of the server.
+- The step numbers are the same as the numbers in the report of `server/immediate.sh`.
+
+## Table of Contents
+
+- [Quick path](#quick-path)
+- [0. Before you start](#0-before-you-start)
+- [1. Update all packages](#1-update-all-packages)
+- [2. Root password, time and host name](#2-root-password-time-and-host-name)
+- [3. Admin user with an SSH key](#3-admin-user-with-an-ssh-key)
+- [4. SSH daemon](#4-ssh-daemon)
+  - [Optional: a different SSH port](#optional-a-different-ssh-port)
+- [5. Unknown keys, users and agents](#5-unknown-keys-users-and-agents)
+- [6. Firewall](#6-firewall)
+- [7. Services that are not necessary](#7-services-that-are-not-necessary)
+- [8. Automatic security updates](#8-automatic-security-updates)
+- [9. SELinux or AppArmor](#9-selinux-or-apparmor)
+- [10. Journal, swap, `/tmp` and `/dev/shm`](#10-journal-swap-tmp-and-devshm)
+  - [Journal](#journal)
+  - [Swap](#swap)
+  - [Mounts for `/tmp` and `/dev/shm`](#mounts-for-tmp-and-devshm)
+- [11. Optional: fail2ban](#11-optional-fail2ban)
+- [12. Backups](#12-backups)
+- [Result](#result)
+- [Next](#next)
+
+## Quick path
+
+The script `server/immediate.sh` examines steps 0 to 11 of this chapter and can do most of them.
+The script cannot do these items:
+
+- the work at the provider (step 0),
+- the host name (step 2: the script examines it and can add the line for `/etc/hosts`),
+- the work on your computer (the SSH key of step 3),
+- the unknown keys, users and agents (step 5: the script shows them, you remove them),
+- the removal of `dhcpv6-client` from the firewall (step 6: the script shows it, you decide),
+- the removal of the kernel option `apparmor=0` on Ubuntu (step 9: the script shows the procedure),
+- a reboot (the script tells you when a reboot is necessary),
+- the backups (step 12).
+
+The script sets a password with `passwd` only if you start it from a terminal.
+
+1. Do [step 0](#0-before-you-start).
+2. Go to the folder `guide_serverHarden` on the server.
+3. Show the report:
+
+   ```bash
+   sudo ./server/immediate.sh --admin-user <name>
+   ```
+
+   Result: for each step, the script prints one line or more, in the format `PASS|WARN|FAIL|INFO  step <n>: <text>`. Under each `WARN` line and each `FAIL` line, and under some `INFO` lines, a line `Fix: <text>` gives the command or the manual work that corrects the item. The last line gives the number of results of each type. The script changes nothing in this mode.
+   If you are `root`, `sudo` is not necessary.
+
+4. Read the section of each step that is not `PASS`.
+
+   **WARNING:** Keep one `root` session open during the subsequent step. Do not close it until a new login as the admin user operates. Step 4 stops the `root` login and the password login of SSH.
+
+5. Apply the steps:
+
+   ```bash
+   sudo ./server/immediate.sh --apply --admin-user <name>
+   ```
+
+   The script examines each step, and then it does the changes for the items that are not `PASS`. It asks for a confirmation (`y`) before each change. Without the answer `y`, it does not do the change. After all steps, it shows the report again.
+
+   - Before the script replaces a file, it keeps a copy: `<file>.<yyyy-MM-dd_HH-mm-ss>.bak`.
+   - Step 4 does not change the SSH server if you do not give `--admin-user`, or if the admin user does not exist, has no SSH key, is not in the group `wheel` or `sudo`, or has no password. If `sshd -t` finds an error in the new file, the script puts back the old file.
+   - The script never reboots the server.
+
+6. If the report tells you to reboot, reboot the server:
+
+   ```bash
+   systemctl reboot
+   ```
+
+7. Show the report again. Do this until no line shows `FAIL`.
+
+   Result: the exit code is `0`.
+
+The options:
+
+| Option | Function |
+|--------|----------|
+| `--apply` | Does the changes, with a confirmation before each change. Without this option, the script changes nothing. |
+| `--admin-user <name>` | The name of the admin user. Steps 3 and 4 use it. Without this option, step 4 does not change the SSH server. |
+| `--ssh-port <port>` | Use this option if SSH must use a port that is not `22`. Steps 4, 6 and 11 use it. Refer to [Optional: a different SSH port](#optional-a-different-ssh-port). |
+| `--only <n,n,...>` | The script does only the steps with these numbers (`0` to `11`). Example: `--only 4,6`. |
+| `-h`, `--help` | Shows the help. |
+
+Step 11 (fail2ban) is optional. The script examines it only with `--only 11`. Without `--only`, the report has one `INFO` line for step 11.
+
+The exit code is `0` if no item has the result `FAIL`. It is `1` if one item or more has the result `FAIL`. It is `2` if the usage is not correct. With `--apply`, the exit code comes from the report after the changes.
+
+The subsequent sections give each step in detail, for manual work.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 0. Before you start
+
+A hardening step can stop SSH. Then the snapshot and the console of the provider are the only ways back.
+
+All operating systems:
+
+1. Make a snapshot of the server in the web page of the provider.
+2. Open the console of the provider (VNC, serial or rescue).
+3. Log in as `root` in the console.
+
+   Result: you have a shell on the server without SSH. If you do not know the password of `root`, do step 2 first. Then do this test again.
+
+4. Open one SSH session as `root`. Keep it open until step 4 is complete.
+5. Examine the type of the VPS:
+
+   ```bash
+   systemd-detect-virt
+   ```
+
+   Result: a full virtual machine, for example `kvm`, `qemu`, `vmware`, `microsoft` or `xen`.
+   The result must not be `openvz` or `lxc`. A VPS of the container type uses the kernel of the provider. SELinux, auditd and rootless Podman do not operate there. Use a KVM VPS.
+
+6. Record the addresses of the server and the SSH port:
+
+   ```bash
+   ip -brief address
+   sshd -T | grep -E '^port '
+   ```
+
+7. Examine the cloud firewall (security group) in the web page of the provider. Record its state and its open ports.
+
+Make sure:
+
+- You have the name and the time of the snapshot.
+- You can log in through the console.
+- You have a record of the IPv4 address, the IPv6 address, the SSH port and the state of the cloud firewall.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 1. Update all packages
+
+A provider image can be many months old. It does not have the security updates that came after the image was made.
+
+RHEL family:
+
+```bash
+dnf -y upgrade
+dnf -y install dnf-utils
+needs-restarting -r
+```
+
+The package name `dnf-utils` installs the package `yum-utils`. It contains the command `needs-restarting`.
+If `needs-restarting -r` shows `Reboot is required`, run `systemctl reboot`. This is the case after an update of the kernel.
+
+Ubuntu:
+
+```bash
+apt-get update
+apt-get -y full-upgrade
+ls /var/run/reboot-required
+```
+
+If the file `/var/run/reboot-required` exists, run `systemctl reboot`.
+
+Make sure (RHEL family):
+
+```bash
+dnf check-update
+needs-restarting -r
+```
+
+Result: `dnf check-update` shows no packages and its exit code is `0`. The exit code `100` means that updates are available.
+`needs-restarting -r` shows `Reboot should not be necessary.` and its exit code is `0`.
+
+Make sure (Ubuntu):
+
+```bash
+apt-get -s upgrade | grep -E '^[0-9]+ upgraded'
+ls /var/run/reboot-required
+```
+
+Result: `0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.` and `No such file or directory`.
+The package `unattended-upgrades` of [step 8](#8-automatic-security-updates) writes the file `/var/run/reboot-required` after an update of the kernel.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 2. Root password, time and host name
+
+The provider knows the first password of `root`. The console of the provider must have a password for `root` that only you know.
+Logs must use UTC, and the clock must be correct. If not, you cannot compare the logs of two servers.
+
+All operating systems:
+
+1. Set a new password for `root`. Use a long random password and keep it in a password manager:
+
+   ```bash
+   passwd root
+   ```
+
+2. Set the time zone to UTC:
+
+   ```bash
+   timedatectl set-timezone UTC
+   ```
+
+3. Set the host name:
+
+   ```bash
+   hostnamectl set-hostname <host-name>
+   ```
+
+4. Make sure that the server can resolve its host name:
+
+   ```bash
+   getent hosts "$(hostname)"
+   ```
+
+   Result: one line with an address. If the command prints nothing, add this line to `/etc/hosts`:
+
+   ```text
+   127.0.1.1  <host-name>
+   ```
+
+Then set the time service.
+
+RHEL family (chrony):
+
+```bash
+dnf -y install chrony
+systemctl enable --now chronyd
+chronyc tracking
+```
+
+Ubuntu 24.04 (the default time service is `systemd-timesyncd`):
+
+```bash
+timedatectl set-ntp true
+timedatectl timesync-status
+```
+
+Ubuntu 26.04 (the default time service is chrony, and the name of the unit is `chrony`):
+
+```bash
+apt-get -y install chrony
+systemctl enable --now chrony
+chronyc tracking
+```
+
+A provider image can have a different time service than the default. Use only one time service on a server.
+
+Make sure (all operating systems):
+
+```bash
+timedatectl show -p Timezone -p NTPSynchronized
+hostnamectl hostname
+```
+
+Result:
+
+```text
+Timezone=UTC
+NTPSynchronized=yes
+<host-name>
+```
+
+`NTPSynchronized=yes` can come some minutes after the start of the time service.
+After this step, log in through the console of the provider with the new password of `root`.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 3. Admin user with an SSH key
+
+The daily work must not use `root`. An admin user with `sudo` gives a record of each person, and an SSH key is much stronger than a password.
+The admin user must have a password, because `sudo` asks for it. The CIS profile of chapter 02 removes `NOPASSWD` from the `sudo` rules.
+
+On the server, RHEL family (the group for `sudo` is `wheel`):
+
+```bash
+useradd -m -s /bin/bash -G wheel <admin>
+passwd <admin>
+```
+
+On the server, Ubuntu (the group for `sudo` is `sudo`):
+
+```bash
+useradd -m -s /bin/bash -G sudo <admin>
+passwd <admin>
+```
+
+If the command `sudo` is not installed, install the package `sudo` with `dnf -y install sudo` or `apt-get -y install sudo`.
+
+On your computer:
+
+1. Make an ed25519 key. Give the key a passphrase:
+
+   ```bash
+   ssh-keygen -t ed25519 -a 100 -C "<admin>@<your-computer>"
+   ```
+
+   If you have an ed25519 key already, you can use that key.
+
+2. Copy the public key to the server:
+
+   ```bash
+   ssh-copy-id -i ~/.ssh/id_ed25519.pub <admin>@<server>
+   ```
+
+   `ssh-copy-id` uses the password of the admin user. If the image already refuses the password login, the command fails. Then run these commands on the server as `root`. Put the one line of the file `~/.ssh/id_ed25519.pub` in the place of `<public-key-line>`:
+
+   ```bash
+   install -d -m 0700 -o <admin> -g <admin> /home/<admin>/.ssh
+   printf '%s\n' '<public-key-line>' >> /home/<admin>/.ssh/authorized_keys
+   chown <admin>:<admin> /home/<admin>/.ssh/authorized_keys
+   chmod 0600 /home/<admin>/.ssh/authorized_keys
+   ```
+
+   On the RHEL family, also run `restorecon -R /home/<admin>/.ssh`.
+
+**WARNING:** Do the subsequent test before you start step 4. Step 4 stops the `root` login. If the admin user cannot log in or cannot use `sudo`, you have no access to the server.
+
+Make sure, on your computer, in a second terminal:
+
+```bash
+ssh -o PasswordAuthentication=no <admin>@<server>
+```
+
+Result: you are logged in as the admin user. SSH can ask for the passphrase of the key. It must not ask for the password of the admin user. Then, in that session:
+
+```bash
+id
+sudo -v
+```
+
+Result: `id` shows the group `wheel` (RHEL family) or `sudo` (Ubuntu). `sudo -v` asks for the password of the admin user and then prints nothing.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 4. SSH daemon
+
+Programs on the internet try passwords on each SSH server, all the time. With the settings of this step, `root` cannot log in through SSH and a password is not sufficient for a login.
+
+**WARNING:** Do not close the open `root` session until a new login as the admin user operates. If the settings are not correct, the open session is the only access through SSH.
+
+The file name of the settings is important. For each setting, `sshd` uses the first value that it reads.
+The file `/etc/ssh/sshd_config` reads the files in `/etc/ssh/sshd_config.d/` in the sequence of their names, before its own settings.
+Many provider images have the file `/etc/ssh/sshd_config.d/50-cloud-init.conf` with `PasswordAuthentication yes`.
+On AlmaLinux 9 and 10, the directory can also have the file `25-permitrootlogin.conf` with `PermitRootLogin yes`. An installer can write the same line in `01-permitrootlogin.conf`.
+Thus the file name of this step must sort before these names. The name `01-hardening.conf` sorts before `01-permitrootlogin.conf`, `25-` and `50-`.
+After the remediation of [chapter 02](02-openscap-cis-l1.md#5-make-the-fix-script-and-read-it), the directory also has the files `00-complianceascode-hardening.conf` and `01-complianceascode-reinforce-os-defaults.conf`. These names sort before `01-hardening.conf`. This is not a problem: the remediation writes `PermitRootLogin no` and no line `AllowUsers`. Thus the values of this step stay in effect.
+
+The script `server/immediate.sh` writes the same file `01-hardening.conf` with the mode `0600`. If the file already has a line `AllowUsers`, the script keeps these names and adds the admin user. If the file already has a line `Port` and you do not give `--ssh-port`, the script keeps that port. The script runs `sshd -t` before it loads the configuration. If `sshd -t` finds an error, the script puts back the old file. On Ubuntu, after a change of the port, the script also runs `systemctl daemon-reload` and `systemctl restart ssh.socket`.
+
+All operating systems:
+
+1. Make sure that `/etc/ssh/sshd_config` reads the directory:
+
+   ```bash
+   grep -n '^Include' /etc/ssh/sshd_config
+   ls -l /etc/ssh/sshd_config.d/
+   ```
+
+   Result: the line `Include /etc/ssh/sshd_config.d/*.conf`, and the list of the files in the directory.
+
+2. Write the file. Replace `<admin>` with the name of the admin user:
+
+   ```bash
+   cat > /etc/ssh/sshd_config.d/01-hardening.conf <<'EOF'
+   PermitRootLogin no
+   PasswordAuthentication no
+   KbdInteractiveAuthentication no
+   MaxAuthTries 4
+   AllowUsers <admin>
+   EOF
+   chmod 0600 /etc/ssh/sshd_config.d/01-hardening.conf
+   ```
+
+   Only the users in the line `AllowUsers` can log in through SSH. If a different user must log in through SSH, add its name to the line, with a space between the names.
+
+3. If the directory `/etc/cloud/cloud.cfg.d` exists, write the file for cloud-init. Without this file, cloud-init can set the password login to on again when the provider makes the server again:
+
+   ```bash
+   cat > /etc/cloud/cloud.cfg.d/99-hardening.cfg <<'EOF'
+   ssh_pwauth: false
+   disable_root: true
+   EOF
+   ```
+
+4. Test the configuration:
+
+   ```bash
+   sshd -t
+   ```
+
+   Result: no output and the exit code `0`. If the command shows an error, correct the file. Do not continue with an error.
+
+   On Ubuntu 24.04, the command can show `Missing privilege separation directory: /run/sshd`. This occurs if no SSH session was open after the last boot, for example when you work in the console. Then run `mkdir -p /run/sshd` and do the test again.
+
+5. Load the configuration.
+
+   RHEL family:
+
+   ```bash
+   systemctl reload sshd
+   ```
+
+   Ubuntu (the name of the unit is `ssh`):
+
+   ```bash
+   systemctl reload ssh
+   ```
+
+   Ubuntu 24.04 and later start `ssh.service` at the first connection (unit `ssh.socket`). If the reload shows that the unit is not active, this is not an error. The subsequent connection uses the new configuration.
+
+Make sure, on the server:
+
+```bash
+sshd -T | grep -E '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|maxauthtries|allowusers)'
+```
+
+Result:
+
+```text
+maxauthtries 4
+permitrootlogin no
+passwordauthentication no
+kbdinteractiveauthentication no
+allowusers <admin>
+```
+
+Make sure, on your computer, in a new terminal:
+
+```bash
+ssh <admin>@<server>
+ssh root@<server>
+ssh -o PubkeyAuthentication=no <admin>@<server>
+```
+
+Result: the first command logs in. The second command and the third command stop with `Permission denied`.
+Only now, close the `root` session.
+
+[↑ Back to TOC](#table-of-contents)
+
+### Optional: a different SSH port
+
+A different port decreases the noise in the logs only. It is not a protection: a port scan finds the port in a short time.
+If you use a different port, use a port below `1024`. Only `root` can open such a port.
+
+**WARNING:** Keep one session open during this procedure. Do not remove the rule for port `22` from the firewall until a login on the new port operates.
+
+With `--apply --ssh-port <port>`, the script does steps 1 to 4 of this procedure on the server. Step 4 of the script gives the port the SELinux type, opens the port in the firewall if the firewall is active, and then writes the line `Port`. If the firewall is not active, step 6 of the script opens the port before it starts the firewall. The script keeps the rule for port `22`. It cannot open the port in the cloud firewall of the provider. Thus open the port in the cloud firewall before you start the script. Then do steps 5 and 6 of this procedure yourself.
+If the port is not below `1024`, the script shows `WARN`.
+
+1. Open the new port in the firewall of the server and in the cloud firewall of the provider. If the firewall of the server is not active, do [step 6](#6-firewall) first.
+
+   RHEL family:
+
+   ```bash
+   firewall-cmd --permanent --add-port=<port>/tcp
+   firewall-cmd --reload
+   ```
+
+   Ubuntu:
+
+   ```bash
+   ufw allow <port>/tcp
+   ```
+
+2. On the RHEL family, give the port the SELinux type of SSH. The command `semanage` is in the package `policycoreutils-python-utils`:
+
+   ```bash
+   dnf -y install policycoreutils-python-utils
+   semanage port -a -t ssh_port_t -p tcp <port>
+   ```
+
+3. Add the port to the file of step 4:
+
+   ```bash
+   printf 'Port <port>\n' >> /etc/ssh/sshd_config.d/01-hardening.conf
+   sshd -t
+   ```
+
+4. Load the configuration.
+
+   RHEL family:
+
+   ```bash
+   systemctl reload sshd
+   ```
+
+   Ubuntu 24.04 and later (systemd opens the port with the unit `ssh.socket`):
+
+   ```bash
+   systemctl daemon-reload
+   systemctl restart ssh.socket
+   ```
+
+5. On your computer, log in on the new port in a new terminal:
+
+   ```bash
+   ssh -p <port> <admin>@<server>
+   ```
+
+6. After the login operates, remove the rule for port `22`.
+
+   RHEL family:
+
+   ```bash
+   firewall-cmd --permanent --remove-service=ssh
+   firewall-cmd --reload
+   ```
+
+   Ubuntu:
+
+   ```bash
+   ufw delete allow OpenSSH
+   ```
+
+Make sure:
+
+```bash
+sshd -T | grep -E '^port '
+ss -tlpn | grep -E ':(22|<port>) '
+```
+
+Result: `port <port>`, and a line for the new port only.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 5. Unknown keys, users and agents
+
+A provider image can contain SSH keys, users, `sudo` rules and agents that you did not make. Each of them is a possible way into the server.
+
+All operating systems:
+
+1. Examine the SSH keys of `root` and of all users:
+
+   ```bash
+   cat /root/.ssh/authorized_keys
+   ls -l /home/*/.ssh/authorized_keys
+   ```
+
+   Remove each line with a key that you do not know.
+
+2. Examine the users that can log in:
+
+   ```bash
+   awk -F: '$3>=1000 || $3==0' /etc/passwd
+   ```
+
+   Result: `root`, `nobody` and the admin user. Only `root` can have the user ID `0`.
+   An image can also have a default user, for example `almalinux`, `cloud-user`, `ec2-user` or `ubuntu`. If you do not use that user, remove it with `userdel -r <user>`.
+
+3. Examine the `sudo` rules without a password:
+
+   ```bash
+   grep -r NOPASSWD /etc/sudoers /etc/sudoers.d
+   ```
+
+   **CAUTION:** Before you remove a `NOPASSWD` rule of a user, make sure that the user has a password. Without a password, that user cannot use `sudo`.
+
+   Remove each rule with `NOPASSWD`. cloud-init writes such a rule for the default user in the file `/etc/sudoers.d/90-cloud-init-users`.
+
+4. Examine the services that run:
+
+   ```bash
+   systemctl list-units --type=service --state=running
+   ```
+
+   The service `qemu-guest-agent` is normal on a KVM VPS. The provider uses it for snapshots and for a clean stop.
+   Remove the agents for monitoring or backup that you do not use.
+
+5. To remove an agent, find its package and remove the package.
+
+   RHEL family:
+
+   ```bash
+   rpm -qf /usr/lib/systemd/system/<unit>.service
+   dnf -y remove <package>
+   ```
+
+   Ubuntu:
+
+   ```bash
+   dpkg -S <unit>.service
+   apt-get -y purge <package>
+   ```
+
+Make sure:
+
+```bash
+grep -r NOPASSWD /etc/sudoers /etc/sudoers.d
+awk -F: '$3==0 {print $1}' /etc/passwd
+```
+
+Result: the first command prints nothing. The second command prints `root` only.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 6. Firewall
+
+Without a firewall, each service that listens on the server is open to the internet. The firewall must refuse all incoming connections, except the ports that you open.
+The cloud firewall (security group) of the provider is a second layer. It does not replace the firewall of the server.
+
+**WARNING:** Add the rule for SSH before you start the firewall. Without that rule, the firewall stops your SSH session. If SSH uses a different port, add that port.
+
+RHEL family (firewalld):
+
+```bash
+dnf -y install firewalld
+systemctl enable --now firewalld
+firewall-cmd --permanent --add-service=ssh
+firewall-cmd --permanent --remove-service=cockpit
+firewall-cmd --permanent --remove-service=dhcpv6-client
+firewall-cmd --reload
+```
+
+- The default zone `public` of firewalld permits `ssh`, `cockpit` and `dhcpv6-client`. Thus the session on port `22` stays open when firewalld starts.
+- If SSH uses a different port, run `firewall-offline-cmd --add-port=<port>/tcp` before `systemctl enable --now firewalld`.
+- Remove `dhcpv6-client` only if the server does not use DHCPv6 for its IPv6 address. If you are not sure, keep it.
+- If the zone does not have a service, `--remove-service` shows `NOT_ENABLED`. This is not an error.
+
+Ubuntu (ufw):
+
+```bash
+apt-get -y install ufw
+ufw allow OpenSSH
+ufw default deny incoming
+ufw default allow outgoing
+ufw enable
+```
+
+- `ufw allow OpenSSH` opens port `22`. If SSH uses a different port, run `ufw allow <port>/tcp`.
+- `ufw enable` asks for a confirmation. Answer `y`.
+
+firewalld and ufw make rules for IPv4 and for IPv6. For ufw, the file `/etc/default/ufw` must contain `IPV6=yes`. This is the default.
+
+Make sure, on the server (RHEL family):
+
+```bash
+firewall-cmd --state
+firewall-cmd --list-all
+ss -tulpn
+```
+
+Result: `running`. The line `services:` shows `ssh` and only the services that you added. The line `ports:` shows only the ports that you added.
+
+Make sure, on the server (Ubuntu):
+
+```bash
+ufw status verbose
+grep '^IPV6' /etc/default/ufw
+ss -tulpn
+```
+
+Result: `Status: active`, `Default: deny (incoming), allow (outgoing)`, one rule for SSH for IPv4 and one for IPv6 (`(v6)`), and `IPV6=yes`.
+
+`ss -tulpn` shows each service that listens. Make sure that you know each line.
+
+Make sure, from a different computer, for IPv4 and for IPv6:
+
+```bash
+nmap -Pn -4 <server-ipv4>
+nmap -Pn -6 <server-ipv6>
+```
+
+Result: only the SSH port is `open`. Without `nmap`, you can test one port with `nc -vz -w 3 <server> <port>`.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 7. Services that are not necessary
+
+Each service that listens on the network is a possible way into the server. Only the services of the function of the server are necessary.
+
+All operating systems:
+
+1. Find the units that exist on the server:
+
+   ```bash
+   systemctl list-unit-files 'cockpit*' 'rpcbind*' 'avahi*' 'cups*'
+   ```
+
+2. Stop and disable the units that exist. Run only the lines for the units that the list of step 1 shows:
+
+   ```bash
+   systemctl disable --now cockpit.socket
+   systemctl disable --now rpcbind.socket rpcbind.service
+   systemctl disable --now avahi-daemon.socket avahi-daemon.service
+   systemctl disable --now cups.socket cups.path cups.service
+   ```
+
+   Do not disable `rpcbind` if the server uses NFS version 3.
+
+3. Find a mail server (MTA) that listens on a public address:
+
+   ```bash
+   ss -tlpn | grep ':25 '
+   ```
+
+   Result: no line, or lines with `127.0.0.1:25` and `[::1]:25` only. A line with `0.0.0.0:25`, `*:25` or `[::]:25` is a mail server that is open to the network.
+
+4. If the mail server is open and you do not use it, stop it. For Postfix:
+
+   ```bash
+   systemctl disable --now postfix
+   ```
+
+   If the server must send mail, let Postfix listen on the loopback address only:
+
+   ```bash
+   postconf -e 'inet_interfaces = loopback-only'
+   systemctl restart postfix
+   ```
+
+Make sure:
+
+```bash
+systemctl is-enabled cockpit.socket rpcbind.socket rpcbind.service avahi-daemon.service cups.service
+ss -tulpn
+```
+
+Result: each line of the first command shows `disabled`, `masked` or `not-found`. In the output of `ss`, find each address that is not a loopback address (`127.0.0.x` or `[::1]`). You must know the service of each such line.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 8. Automatic security updates
+
+Attacks on a known defect start a short time after the fix is public. A server that waits for manual updates is open during that time.
+
+RHEL family (AlmaLinux 9 and AlmaLinux 10 use the same package, file and timer names):
+
+```bash
+dnf -y install dnf-automatic
+sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
+       -e 's/^apply_updates *=.*/apply_updates = yes/' /etc/dnf/automatic.conf
+systemctl enable --now dnf-automatic.timer
+```
+
+- AlmaLinux 10 uses `dnf` version 4, the same as AlmaLinux 9. It does not use `dnf5`.
+- The timer `dnf-automatic.timer` uses the settings of `/etc/dnf/automatic.conf`. It starts each day at 06:00:00, with a random delay of up to 60 minutes.
+- Do not also enable `dnf-automatic-install.timer`, `dnf-automatic-download.timer` or `dnf-automatic-notifyonly.timer`. Those timers override the settings of the file.
+- The default `reboot = never` stays. The server does not reboot automatically.
+
+Ubuntu:
+
+```bash
+apt-get -y install unattended-upgrades
+cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+```
+
+The file `/etc/apt/apt.conf.d/50unattended-upgrades` of the package selects the security updates of the release. Do not change it.
+
+An update of the kernel is active only after a reboot. The automatic updates do not reboot the server. Examine this one time each week, and reboot at a time that you select:
+
+- RHEL family: `needs-restarting -r` shows if a reboot is necessary. Its exit code is `1` if a reboot is necessary.
+- Ubuntu: the file `/var/run/reboot-required` exists if a reboot is necessary.
+
+Make sure (RHEL family):
+
+```bash
+grep -E '^(upgrade_type|apply_updates)' /etc/dnf/automatic.conf
+systemctl is-enabled dnf-automatic.timer
+systemctl list-timers dnf-automatic.timer
+```
+
+Result: `upgrade_type = security`, `apply_updates = yes`, `enabled`, and a time in the column `NEXT`.
+
+Make sure (Ubuntu):
+
+```bash
+apt-config dump APT::Periodic::Unattended-Upgrade
+systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer
+```
+
+Result: `APT::Periodic::Unattended-Upgrade "1";` and two lines `enabled`.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 9. SELinux or AppArmor
+
+SELinux (RHEL family) and AppArmor (Ubuntu) limit what a process can do, also a process of `root`. If an attacker comes into one service, these systems keep the attacker in that service.
+
+RHEL family:
+
+```bash
+getenforce
+```
+
+Result: `Enforcing`. Then this step is complete.
+
+If the result is `Permissive`, set the mode now and for the subsequent boots:
+
+```bash
+setenforce 1
+sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
+```
+
+If the result is `Disabled`, do this procedure:
+
+**WARNING:** Make a snapshot before this procedure. Do not stop the server during the relabel. A relabel that did not complete can prevent the boot.
+
+1. Install the SELinux packages. Some images do not have them:
+
+   ```bash
+   dnf -y install selinux-policy-targeted policycoreutils grubby
+   ```
+
+2. Set the mode `permissive` for the first boot. A server that was `Disabled` has no SELinux labels on its files. In the mode `enforcing`, a boot without correct labels can fail:
+
+   ```bash
+   sed -i 's/^SELINUX=.*/SELINUX=permissive/' /etc/selinux/config
+   ```
+
+3. Remove the arguments that set SELinux to off from the kernel command line:
+
+   ```bash
+   grubby --update-kernel ALL --remove-args selinux
+   grubby --update-kernel ALL --remove-args enforcing
+   ```
+
+4. Tell the system to write the labels again at the subsequent boot:
+
+   ```bash
+   touch /.autorelabel
+   ```
+
+5. Reboot:
+
+   ```bash
+   systemctl reboot
+   ```
+
+   The relabel can take some minutes. The server then reboots a second time automatically. You can see the progress in the console of the provider.
+
+6. After the boot, examine the mode and the refused actions:
+
+   ```bash
+   getenforce
+   journalctl -b --no-pager | grep -i 'avc:.*denied'
+   ```
+
+   Result: `Permissive`, and no lines with `denied` for the services that you use.
+
+7. Set the mode `enforcing`:
+
+   ```bash
+   setenforce 1
+   sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
+   ```
+
+Ubuntu:
+
+```bash
+aa-enabled
+aa-status
+```
+
+Result: `aa-enabled` prints `Yes`. `aa-status` shows `apparmor module is loaded.` and a number of profiles in enforce mode.
+
+If AppArmor is not installed or not active:
+
+```bash
+apt-get -y install apparmor
+systemctl enable --now apparmor
+```
+
+If `aa-enabled` prints `No` after that, the kernel command line has `apparmor=0`. Remove that argument from `GRUB_CMDLINE_LINUX` and `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub` and in the files of `/etc/default/grub.d/`. Then run `update-grub` and reboot.
+Do not install SELinux on Ubuntu.
+
+Make sure (RHEL family):
+
+```bash
+getenforce
+grep '^SELINUX=' /etc/selinux/config
+grep -E -o '(selinux|enforcing)=[0-9]' /proc/cmdline
+```
+
+Result: `Enforcing`, `SELINUX=enforcing`, and no output from the third command.
+
+Make sure (Ubuntu):
+
+```bash
+aa-enabled
+systemctl is-active apparmor
+```
+
+Result: `Yes` and `active`.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 10. Journal, swap, `/tmp` and `/dev/shm`
+
+This step has three parts. Each part is independent of the other parts.
+
+[↑ Back to TOC](#table-of-contents)
+
+### Journal
+
+Without a persistent journal, the logs are lost at each reboot. Then you cannot find the cause of a problem or the tracks of an attack.
+
+All operating systems:
+
+```bash
+mkdir -p /etc/systemd/journald.conf.d
+cat > /etc/systemd/journald.conf.d/10-hardening.conf <<'EOF'
+[Journal]
+Storage=persistent
+SystemMaxUse=500M
+Compress=yes
+EOF
+systemctl restart systemd-journald
+```
+
+The directory `/etc/systemd/journald.conf.d` does not exist on a new server. The `mkdir` command makes it.
+
+Make sure:
+
+```bash
+ls -d /var/log/journal
+journalctl --disk-usage
+```
+
+Result: the directory `/var/log/journal` exists, and the journal uses less than 500 MB.
+
+[↑ Back to TOC](#table-of-contents)
+
+### Swap
+
+A small VPS without swap stops processes when the memory is full (OOM). Make a swap file of 2 GB on a server with less than 4 GB of memory.
+This procedure is for the file systems ext4 and XFS.
+
+All operating systems:
+
+1. Examine the memory and the swap:
+
+   ```bash
+   free -m
+   swapon --show
+   ```
+
+   If `swapon --show` prints a line, the server has swap. Then this part is complete.
+
+2. Make the swap file with the mode `0600`:
+
+   ```bash
+   install -m 0600 /dev/null /swapfile
+   dd if=/dev/zero of=/swapfile bs=1M count=2048 conv=notrunc status=progress
+   mkswap /swapfile
+   swapon /swapfile
+   ```
+
+3. Add the swap file to `/etc/fstab`, so that it is active after a reboot:
+
+   ```bash
+   printf '/swapfile  none  swap  sw  0  0\n' >> /etc/fstab
+   ```
+
+Make sure:
+
+```bash
+swapon --show
+stat -c '%a %U' /swapfile
+```
+
+Result: a line for `/swapfile` with the size `2G`, and `600 root`.
+
+The script `server/immediate.sh` does this procedure. It does not make the swap file if the file `/swapfile` exists, if the file system of `/` is not ext4 or XFS, or if `/` has less than 3 GB of free space.
+
+[↑ Back to TOC](#table-of-contents)
+
+### Mounts for `/tmp` and `/dev/shm`
+
+All users can write to `/tmp` and `/dev/shm`. Attack programs often start from these directories. The options `nodev`, `nosuid` and `noexec` stop that.
+For CIS Level 1, `/tmp` and `/dev/shm` must be separate mounts with these three options.
+
+**CAUTION:** With `noexec`, a program that executes a file from `/tmp` fails. Some install programs and some package scripts do this. For such a program, set a different directory for one command:
+
+```bash
+mkdir -p ~/.local/tmp
+TMPDIR=~/.local/tmp <command>
+```
+
+Do not use `/var/tmp` for this. CIS can also mount `/var/tmp` with `noexec`. [Chapter 04](04-podman-stack.md#tmp-and-devshm-with-noexec) uses `~/.local/tmp` for the stack user for the same reason.
+
+**CAUTION:** A `tmpfs` mount is in the memory and in the swap. The files in `/tmp` are lost at each reboot. The value of `size=` is the maximum, not a reservation. On a server with little memory, use a smaller value, for example `size=512M`. On a server with less than 2 GB of memory, the script `server/immediate.sh` writes `size=512M`.
+
+All operating systems:
+
+1. Add these two lines to `/etc/fstab`. If the file already has a line for `/tmp` or `/dev/shm`, change that line:
+
+   ```text
+   tmpfs  /tmp      tmpfs  rw,nosuid,nodev,noexec,relatime,mode=1777,size=2G  0  0
+   tmpfs  /dev/shm  tmpfs  rw,nosuid,nodev,noexec,relatime                    0  0
+   ```
+
+2. Test the file `/etc/fstab`:
+
+   ```bash
+   findmnt --verify
+   ```
+
+   Result: no errors. Ubuntu shows `0 parse errors, 0 errors`. AlmaLinux can show `Success, no errors or warnings detected`. One warning for the source `/swapfile` is normal. Do not reboot with an error in `/etc/fstab`. The boot can fail.
+
+3. Apply the options to `/dev/shm` immediately:
+
+   ```bash
+   systemctl daemon-reload
+   mount -o remount /dev/shm
+   ```
+
+4. Reboot to apply the mount of `/tmp`. A mount on top of a `/tmp` that is in use hides the files of the programs that run:
+
+   ```bash
+   systemctl reboot
+   ```
+
+Make sure:
+
+```bash
+findmnt -n -o FSTYPE,OPTIONS /tmp
+findmnt -n -o FSTYPE,OPTIONS /dev/shm
+```
+
+Result: two lines that start with `tmpfs`. Each line contains `nosuid`, `nodev` and `noexec`.
+
+On AlmaLinux 9, AlmaLinux 10 and Ubuntu 26.04, systemd has its own unit `tmp.mount` with `nosuid` and `nodev`, but without `noexec`. On Ubuntu 26.04, that unit is active by default. The line in `/etc/fstab` replaces that unit.
+
+[Chapter 03](03-workable-server.md) gives the settings that keep the server workable after the CIS remediation.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 11. Optional: fail2ban
+
+fail2ban reads the log of `sshd` and blocks an address after some failed logins. With a login by key only, a password attack cannot succeed. Thus fail2ban decreases the noise in the logs and the load on `sshd`. It is not a necessary protection.
+
+RHEL family (the package is in the EPEL repository):
+
+```bash
+dnf -y install epel-release
+dnf -y install fail2ban
+```
+
+Ubuntu:
+
+```bash
+apt-get -y install fail2ban
+```
+
+On the RHEL family, fail2ban blocks an address with a rule in firewalld. Thus firewalld of [step 6](#6-firewall) must be active. On Ubuntu, fail2ban uses `nftables`. For `backend = systemd`, the package `python3-systemd` is necessary. These two packages are recommended packages of fail2ban. With the default settings, `apt-get` installs them. The script `server/immediate.sh` installs `fail2ban`, `nftables` and `python3-systemd` by name.
+
+All operating systems:
+
+1. Write a minimal configuration for `sshd`:
+
+   ```bash
+   cat > /etc/fail2ban/jail.local <<'EOF'
+   [DEFAULT]
+   bantime = 1h
+   findtime = 10m
+   maxretry = 5
+
+   [sshd]
+   enabled = true
+   backend = systemd
+   EOF
+   ```
+
+   If SSH uses a different port, add the line `port = <port>` to the section `[sshd]`.
+
+   With `--only 11 --ssh-port <port>`, the script `server/immediate.sh` adds this line.
+
+2. Test the configuration:
+
+   ```bash
+   fail2ban-client -t
+   ```
+
+   Result: `OK: configuration test is successful`.
+
+3. Start the service:
+
+   ```bash
+   systemctl enable --now fail2ban
+   ```
+
+Make sure:
+
+```bash
+systemctl is-active fail2ban
+fail2ban-client status sshd
+```
+
+Result: `active`, and the status of the jail `sshd` with the number of failed logins and blocked addresses.
+
+To remove a block of an address, run `fail2ban-client set sshd unbanip <address>`.
+
+[↑ Back to TOC](#table-of-contents)
+
+## 12. Backups
+
+A hardened server can still lose its data: a defective disk, an error of an administrator, an attack, or a closed provider account.
+The script `server/immediate.sh` has no step 12. This step is your decision and your work.
+
+**WARNING:** A snapshot of the provider is not a backup. It is in the same provider account as the server. If you lose the account, you lose the server and the snapshot.
+
+1. Make a backup that is not on the same server.
+2. Keep one copy that is not in the same provider account.
+3. Encrypt the backup before it leaves the server. Keep the key in a place that is not the server.
+4. Make the backup automatic, with a schedule.
+5. Test a restore on a different server. A backup without a restore test is not a backup.
+6. Do the restore test again at regular intervals, for example one time each quarter.
+
+On a server with a rootless Podman stack, include the volumes of the stack in the backup. Refer to [chapter 04](04-podman-stack.md#7-backups).
+
+Make sure:
+
+- You know the date and the time of the last backup, and it is not older than your schedule permits.
+- You did a restore test, and you have a record of its date and its result.
+- One copy is in a place that the provider account cannot delete.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Result
+
+After this chapter, all lines of this table must be true. Without `--apply`, `server/immediate.sh` shows the result of steps 0 to 10. With `--only 11`, it shows the result of step 11. It does not examine step 12.
+
+| Step | What must be true | Command |
+|------|-------------------|---------|
+| 0 | You have a snapshot. The console operates. The VPS is not of the container type. | `systemd-detect-virt` |
+| 1 | All packages are up to date. No reboot is necessary. | `dnf check-update`, `needs-restarting -r` or `apt-get -s upgrade`, `ls /var/run/reboot-required` |
+| 2 | `root` has a new password. The time zone is UTC. The clock is synchronized. The host name is set. | `timedatectl show -p Timezone -p NTPSynchronized`, `hostnamectl hostname` |
+| 3 | The admin user logs in with an SSH key and can use `sudo` with a password. | `ssh -o PasswordAuthentication=no <admin>@<server>`, `sudo -v` |
+| 4 | `root` cannot log in through SSH. A password login is not possible. | `sshd -T \| grep -E '^(permitrootlogin\|passwordauthentication\|kbdinteractiveauthentication\|maxauthtries\|allowusers)'` |
+| 5 | No unknown keys, users or agents. No `NOPASSWD` rule. | `grep -r NOPASSWD /etc/sudoers /etc/sudoers.d` |
+| 6 | The firewall is active for IPv4 and IPv6. Only the SSH port is open. | `firewall-cmd --list-all` or `ufw status verbose`, `nmap -Pn -4`, `nmap -Pn -6` |
+| 7 | No service that is not necessary listens on a public address. | `ss -tulpn` |
+| 8 | The security updates are automatic. | `systemctl is-enabled dnf-automatic.timer` or `apt-config dump APT::Periodic::Unattended-Upgrade` |
+| 9 | SELinux is `Enforcing`, or AppArmor is active. | `getenforce` or `aa-enabled` |
+| 10 | The journal is persistent. The server has swap. `/tmp` and `/dev/shm` have `nodev`, `nosuid` and `noexec`. | `ls -d /var/log/journal`, `swapon --show`, `findmnt -n -o OPTIONS /tmp`, `findmnt -n -o OPTIONS /dev/shm` |
+| 11 | Optional: fail2ban is active for `sshd`. | `fail2ban-client status sshd` |
+| 12 | A backup exists in a different place. A restore test passed. | Your backup tool |
+
+[↑ Back to TOC](#table-of-contents)
+
+## Next
+
+Make a new snapshot of the server at the provider. Then continue with [chapter 02: OpenSCAP and CIS Level 1](02-openscap-cis-l1.md).
+
+[↑ Back to TOC](#table-of-contents)
+
+---
+
+© 2026 UncleJS — Licensed under [AGPL-3.0-or-later](https://www.gnu.org/licenses/agpl-3.0.txt)

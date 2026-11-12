@@ -1,0 +1,10 @@
+# Local values and secrets (never commit).
+.env
+.env.*
+*.secrets
+*.log
+.DS_Store
+
+# Results of a scan that a person copied from a server.
+hardening/
+*.arf.xml

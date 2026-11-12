@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+# Test image: one supported OS, the packages of a small VPS and a copy of this repo.
+# Use: tests/test-content.sh or scripts/build.sh. They give BASE_IMAGE (a pinned tag from
+# scripts/common.sh) and the label io.unclejs.repo=guide_serverharden.
+# The build context is the repo root. No bind mounts: the repo is copied in
+# (.containerignore keeps .git, .env and the secrets out).
+# The container runs tests/in-container.sh as root. The server scripts run only in this container.
+
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+# The packages that a new VPS has and a base image does not have: the SSH server, sudo,
+# ss (iproute) and ps (procps). "ssh-keygen -A" makes the host keys, as on the first boot
+# of a VPS. "sshd -t" and "sshd -T" stop without host keys.
+# The OpenSCAP packages are not installed here: server/scan.sh must install them.
+# The Ubuntu package lists are removed: server/common.sh must download them.
+RUN set -eu; \
+    if command -v dnf >/dev/null 2>&1; then \
+      dnf install -y openssh-server sudo iproute procps-ng findutils diffutils; \
+      dnf clean all; \
+    else \
+      export DEBIAN_FRONTEND=noninteractive; \
+      apt-get update; \
+      apt-get install -y --no-install-recommends openssh-server sudo iproute2 procps; \
+      rm -rf /var/lib/apt/lists/*; \
+    fi; \
+    ssh-keygen -A
+
+COPY . /guide
+WORKDIR /guide
+CMD ["/guide/tests/in-container.sh"]

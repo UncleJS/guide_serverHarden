@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+# Rules that scan.sh and remediate.sh do not use on Ubuntu.
+# One rule ID on each line, without the prefix xccdf_org.ssgproject.content_rule_.
+# Write the reason as a comment on the same line. Chapter 03 gives the risk and the compensating control.
+# Do not remove a rule only because it has no automatic fix. Correct those rules by hand.
+
+grub2_password        # The VPS starts through the console of the provider. A boot loader password can stop a recovery from that console. Physical access is not possible on a VPS.
+grub2_uefi_password   # The same reason as grub2_password, for a VPS that starts with UEFI.

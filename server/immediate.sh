@@ -1,0 +1,1348 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+# shellcheck disable=SC2329 # run_fixes calls the fix functions with eval.
+# immediate.sh - examine and do the immediate steps of chapter 01 on a new VPS.
+#
+# Usage: sudo ./server/immediate.sh [--apply] [--admin-user <name>] [--ssh-port <port>]
+#                                   [--only <n,n,...>] [-h|--help]
+#
+# Run the script as root on the VPS. The step numbers are the section numbers of
+# 01-immediate-steps.md.
+#
+# Report mode (the default): the script changes nothing. For each item of a step, it
+# prints one line:
+#   PASS|WARN|FAIL|INFO  step <n>: <text>
+# Under each WARN line and each FAIL line, and under some INFO lines, the line
+# "Fix: <command>" gives the command or the manual work that corrects the item.
+#
+# --apply: the script examines each step, and then it does the changes for the items
+# that are not PASS. Before each change, it asks for a confirmation (y/N). If there is
+# no answer "y", it does not do the change. After all steps, it shows the report again.
+# - The script keeps a copy of each file that it replaces: <file>.<yyyy-MM-dd_HH-mm-ss>.bak
+# - The script never reboots the server. If a reboot is necessary, it tells you.
+# - Step 4 does not change the SSH server if the admin user has no SSH key,
+#   no password or is not in the group for sudo.
+# - Some items stay manual work, for example the SSH key on your computer.
+#
+# Options:
+#   --apply              Do the changes, with a confirmation before each change.
+#   --admin-user <name>  The admin user of step 3. Steps 3 and 4 use it.
+#                        Without it, step 4 does not change the SSH server.
+#   --ssh-port <port>    SSH must use this port, not 22. Steps 4, 6 and 11 use it.
+#   --only <n,n,...>     Do only the steps with these numbers (0 to 11). Example: --only 4,6
+#   -h, --help           Show this help.
+#
+# Steps: 0 before you start, 1 updates, 2 root password, time and host name,
+# 3 admin user, 4 SSH daemon, 5 unknown keys and users (report only), 6 firewall,
+# 7 services, 8 automatic updates, 9 SELinux or AppArmor,
+# 10 journal, swap, /tmp and /dev/shm, 11 fail2ban (optional: only with --only 11).
+# Step 12 (backups) is manual work. The script has no step 12.
+#
+# Exit codes:
+#   0  No item has the result FAIL. With --apply: in the report after the changes.
+#   1  One item or more has the result FAIL, or an error occurred.
+#   2  The usage is not correct.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "${SCRIPT_DIR}/common.sh"
+
+usage() { sed -n '5,/^set -euo pipefail$/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
+usage_error() { printf '%s UTC ERROR: %s Use --help.\n' "$(utc_now)" "$*" >&2; exit 2; }
+
+# ---------------------------------------------------------------- options
+APPLY=0
+ADMIN_USER=""
+SSH_PORT=""
+SSH_PORT_SET=0
+ONLY=""
+while (($# > 0)); do
+  case "$1" in
+    --apply) APPLY=1 ;;
+    --admin-user|--ssh-port|--only)
+      (($# >= 2)) || usage_error "The option $1 must have a value."
+      case "$1" in
+        --admin-user) ADMIN_USER="$2" ;;
+        --ssh-port) SSH_PORT="$2"; SSH_PORT_SET=1 ;;
+        --only) ONLY="$2" ;;
+      esac
+      shift ;;
+    --admin-user=*) ADMIN_USER="${1#*=}" ;;
+    --ssh-port=*) SSH_PORT="${1#*=}"; SSH_PORT_SET=1 ;;
+    --only=*) ONLY="${1#*=}" ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage_error "Unknown option: $1." ;;
+  esac
+  shift
+done
+
+if [[ -n "$ADMIN_USER" ]]; then
+  [[ "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] \
+    || usage_error "The user name '${ADMIN_USER}' is not correct. Use lower case letters, digits, '_' and '-'."
+  [[ "$ADMIN_USER" != root ]] || usage_error "The admin user cannot be root."
+fi
+if ((SSH_PORT_SET)); then
+  if ! [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] || ((10#$SSH_PORT < 1 || 10#$SSH_PORT > 65535)); then
+    usage_error "The SSH port '${SSH_PORT}' is not correct. Use a number from 1 to 65535."
+  fi
+  SSH_PORT="$((10#$SSH_PORT))"
+fi
+STEPS=(0 1 2 3 4 5 6 7 8 9 10)
+if [[ -n "$ONLY" ]]; then
+  [[ "$ONLY" =~ ^[0-9]+(,[0-9]+)*$ ]] || usage_error "The value of --only must be step numbers with commas, for example 4,6."
+  STEPS=()
+  for n in 0 1 2 3 4 5 6 7 8 9 10 11; do
+    [[ ",${ONLY}," == *",${n},"* ]] && STEPS+=("$n")
+  done
+  for n in ${ONLY//,/ }; do
+    [[ "$n" =~ ^(0|[1-9]|10|11)$ ]] || usage_error "Step '${n}' does not exist in the script. Use the numbers 0 to 11. Step 12 is manual work."
+  done
+fi
+
+# ---------------------------------------------------------------- small tools
+# pick <text for the RHEL family> <text for Ubuntu>
+pick() { if [[ "$OS_FAMILY" == rhel ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+install_cmd() { pick "dnf -y install $*" "apt-get -y install $*"; }
+
+# backup_file <file>: keep a copy of the file before a change.
+backup_file() {
+  [[ -e "$1" ]] || return 0
+  cp -p "$1" "$1.$(utc_stamp).bak"
+  log "Wrote a copy of $1: $1.$(utc_stamp).bak"
+}
+
+# write_file <file> <mode> <content>: write the file if its content is different.
+write_file() {
+  local file="$1" mode="$2" content="$3"
+  if [[ -f "$file" && "$(cat "$file")" == "$content" ]]; then
+    chmod "$mode" "$file"
+    log "The file ${file} has the correct content."
+    return 0
+  fi
+  backup_file "$file"
+  (umask 077; printf '%s\n' "$content" > "$file") || return 1
+  chmod "$mode" "$file"
+  log "Wrote ${file}."
+}
+
+mem_kib() { awk '$1 == "MemTotal:" {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0; }
+unit_state() { systemctl is-enabled "$1" 2>/dev/null || true; }
+unit_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
+# enable_now <unit> ...: enable and start the units, then make sure that they stay active.
+enable_now() {
+  local u
+  systemctl enable --now "$@" || return 1
+  sleep 3
+  for u in "$@"; do
+    if ! unit_active "$u"; then
+      log "The unit ${u} is not active after the start. Examine: systemctl status ${u}"
+      return 1
+    fi
+  done
+}
+# key_count <file>: the number of key lines in an authorized_keys file.
+key_count() { grep -cE '^[[:space:]]*[^#[:space:]]' "$1" 2>/dev/null || true; }
+
+VIRT=""
+IN_CONTAINER=0
+detect_virt() {
+  if have systemd-detect-virt; then
+    VIRT="$(systemd-detect-virt 2>/dev/null || true)"
+    if systemd-detect-virt --container --quiet 2>/dev/null; then IN_CONTAINER=1; fi
+  elif [[ -f /run/.containerenv || -f /.dockerenv || -s /run/systemd/container ]]; then
+    VIRT=container
+    IN_CONTAINER=1
+  fi
+}
+
+# ssh_ports_wanted: the ports that the firewall must permit for SSH. These are the ports
+# of the SSH server now and the port of --ssh-port.
+ssh_ports_wanted() {
+  { sshd_ports; ((SSH_PORT_SET)) && echo "$SSH_PORT"; } | awk '!seen[$0]++'
+}
+
+fw_active() {
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    have firewall-cmd && firewall-cmd --state >/dev/null 2>&1
+  else
+    have ufw && [[ "$(ufw status 2>/dev/null | sed -n 1p)" == "Status: active" ]]
+  fi
+}
+
+selinux_on() { have getenforce && [[ "$(getenforce 2>/dev/null || true)" =~ ^(Enforcing|Permissive)$ ]]; }
+
+# ---------------------------------------------------------------- changes
+# want_fix <question> <command> [<argument> ...]: in apply mode, keep a change for run_fixes.
+# want_fix_tty: the same, for a command that reads the terminal (passwd).
+FIX_Q=()
+FIX_C=()
+FIX_TTY=()
+want_fix() {
+  ((APPLY)) || return 0
+  FIX_Q+=("$1"); shift
+  FIX_C+=("$(printf '%q ' "$@")")
+  FIX_TTY+=(0)
+}
+want_fix_tty() {
+  ((APPLY)) || return 0
+  [[ -t 0 ]] || { log "Step ${STEP}: '${*:2}' must have a terminal. Run it yourself."; return 0; }
+  FIX_Q+=("$1"); shift
+  FIX_C+=("$(printf '%q ' "$@")")
+  FIX_TTY+=(1)
+}
+
+N_DONE=0
+N_NOT_DONE=0
+N_ERROR=0
+# ask <question>: confirm, and start a new line if the answer did not come from a terminal.
+ask() {
+  local rc=0
+  confirm "$1" || rc=$?
+  [[ -t 0 ]] || echo
+  return "$rc"
+}
+run_fixes() {
+  local i rc
+  for i in "${!FIX_Q[@]}"; do
+    if ask "Step ${STEP}: ${FIX_Q[i]}?"; then
+      log "Step ${STEP}: start: ${FIX_Q[i]}"
+      rc=0
+      if ((FIX_TTY[i])); then
+        eval "${FIX_C[i]}" || rc=$?
+      else
+        eval "${FIX_C[i]}" </dev/null || rc=$?
+      fi
+      if ((rc == 0)); then
+        N_DONE=$((N_DONE + 1)); log "Step ${STEP}: done."
+      else
+        N_ERROR=$((N_ERROR + 1)); log "Step ${STEP}: the change failed (exit code ${rc}). Read the output above."
+      fi
+    else
+      N_NOT_DONE=$((N_NOT_DONE + 1)); log "Step ${STEP}: no change."
+    fi
+  done
+  FIX_Q=(); FIX_C=(); FIX_TTY=()
+}
+
+# ---------------------------------------------------------------- step 0
+step_0() {
+  STEP=0
+  local addr=""
+  case "$VIRT" in
+    "") info "systemd-detect-virt is not available. The script cannot find the type of the VPS."
+        fix_hint "Manual work: find the type of the VPS in the web page of the provider." ;;
+    none) info "The server is not a virtual machine (systemd-detect-virt: none)." ;;
+    openvz|lxc|lxc-libvirt)
+        fail "The VPS is of the container type (${VIRT}). SELinux, auditd and rootless Podman do not operate there."
+        fix_hint "Use a KVM VPS." ;;
+    *)  if ((IN_CONTAINER)); then
+          warn "The script runs in a container (${VIRT}), not on a VPS. Many items do not apply."
+          fix_hint "Run the script as root on the VPS."
+        else
+          pass "The VPS is a full virtual machine (${VIRT})."
+        fi ;;
+  esac
+  if systemd_up; then
+    pass "systemd is the init system."
+  else
+    warn "systemd does not operate. The script cannot examine or change the services."
+    fix_hint "Run the script as root on the VPS."
+  fi
+  info "Make a snapshot, log in through the console and examine the cloud firewall of the provider. The script cannot do this."
+  fix_hint "Manual work: chapter 01, step 0."
+  if have ip; then
+    addr="$(ip -brief address 2>/dev/null | awk '$1 != "lo" {for (i = 3; i <= NF; i++) printf "%s ", $i}' || true)"
+  fi
+  info "Record these values. Addresses: ${addr:-unknown (the command ip is not installed)}. SSH ports: $(sshd_ports | paste -sd ' ' -)."
+}
+
+# ---------------------------------------------------------------- step 1
+fix_upgrade() {
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    dnf -y upgrade
+  else
+    apt-get update || return 1
+    DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef \
+      -o Dpkg::Options::=--force-confold full-upgrade
+  fi
+}
+
+step_1() {
+  STEP=1
+  local rc=0 out="" n lists=""
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    out="$(timeout 900 dnf -q check-update 2>/dev/null)" || rc=$?
+    if ((rc == 0)); then
+      pass "All packages are up to date (dnf check-update)."
+    elif ((rc == 100)); then
+      n="$(grep -cE '^[^[:space:]]+\.[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+' <<<"$out" || true)"
+      fail "Updates are available for ${n} packages."
+      fix_hint "dnf -y upgrade"
+      want_fix "Install all updates (dnf -y upgrade)" fix_upgrade
+    else
+      warn "dnf check-update stopped with the exit code ${rc}. The script cannot find the updates."
+      fix_hint "dnf check-update"
+    fi
+    if have needs-restarting; then
+      rc=0
+      needs-restarting -r >/dev/null 2>&1 || rc=$?
+      case "$rc" in
+        0) pass "No reboot is necessary (needs-restarting -r)." ;;
+        1) warn "A reboot is necessary, for example after an update of the kernel."
+           fix_hint "systemctl reboot" ;;
+        *) warn "needs-restarting -r stopped with the exit code ${rc}."
+           fix_hint "needs-restarting -r" ;;
+      esac
+    else
+      info "The command needs-restarting is not installed. The script cannot find if a reboot is necessary."
+      fix_hint "dnf -y install dnf-utils"
+      want_fix "Install the package dnf-utils (needs-restarting)" pkg_install dnf-utils
+    fi
+  else
+    if ! compgen -G '/var/lib/apt/lists/*_Packages*' >/dev/null; then
+      fail "There are no package lists. The script cannot count the updates."
+      fix_hint "apt-get update && apt-get -y full-upgrade"
+      want_fix "Update the package lists and install all updates (apt-get full-upgrade)" fix_upgrade
+    else
+      lists="$(find /var/lib/apt/lists -maxdepth 1 -name '*_Packages*' -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1 | cut -d. -f1)"
+      lists="$(date -u -d "@${lists:-0}" '+%Y-%m-%d %H:%M:%S')"
+      out="$(apt-get -s full-upgrade 2>/dev/null || true)"
+      n="$(grep -c '^Inst ' <<<"$out" || true)"
+      if ((n == 0)); then
+        pass "No updates in the package lists of ${lists} UTC. Run 'apt-get update' for new lists."
+      else
+        fail "Updates are available for ${n} packages (package lists of ${lists} UTC)."
+        fix_hint "apt-get update && apt-get -y full-upgrade"
+        want_fix "Update the package lists and install all updates (apt-get full-upgrade)" fix_upgrade
+      fi
+    fi
+    if [[ -e /var/run/reboot-required ]]; then
+      warn "A reboot is necessary: the file /var/run/reboot-required exists."
+      fix_hint "systemctl reboot"
+    else
+      pass "No reboot is necessary (no file /var/run/reboot-required)."
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------- step 2
+fix_timezone() {
+  if systemd_up && have timedatectl; then
+    timedatectl set-timezone UTC
+  else
+    [[ -f /usr/share/zoneinfo/UTC ]] || { log "The file /usr/share/zoneinfo/UTC does not exist. Install the package tzdata."; return 1; }
+    ln -sf ../usr/share/zoneinfo/UTC /etc/localtime
+  fi
+}
+
+fix_time_service() {
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    pkg_installed chrony || pkg_install chrony || return 1
+    enable_now chronyd
+  elif [[ "$OS_VERSION_ID" == 24.04 ]]; then
+    if ! systemctl cat systemd-timesyncd.service >/dev/null 2>&1; then
+      pkg_install systemd-timesyncd || return 1
+    fi
+    timedatectl set-ntp true || return 1
+    sleep 3
+    unit_active systemd-timesyncd || { log "The unit systemd-timesyncd is not active after the start. Examine: systemctl status systemd-timesyncd"; return 1; }
+  else
+    pkg_installed chrony || pkg_install chrony || return 1
+    enable_now chrony
+  fi
+}
+
+fix_hosts_line() { printf '127.0.1.1  %s\n' "$1" >> /etc/hosts; }
+
+step_2() {
+  STEP=2
+  local tz="" units=() active=() u sync="" hn="" fix=""
+  case "$(user_password_state root)" in
+    set) info "root has a password. The script cannot find if the provider knows it."
+         fix_hint "passwd root"
+         want_fix_tty "Set a new password for root (passwd root)" passwd root ;;
+    locked) warn "root has no password. The console of the provider must have a password for root."
+         fix_hint "passwd root"
+         want_fix_tty "Set a new password for root (passwd root)" passwd root ;;
+    empty) fail "The password of root is empty."
+         fix_hint "passwd root"
+         want_fix_tty "Set a new password for root (passwd root)" passwd root ;;
+    *) warn "The script cannot read the password of root in /etc/shadow."
+       fix_hint "passwd -S root" ;;
+  esac
+
+  if systemd_up && have timedatectl; then
+    tz="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+  fi
+  if [[ -z "$tz" ]]; then
+    if [[ -e /etc/localtime ]]; then
+      tz="$(readlink -f /etc/localtime)"
+      if [[ "$tz" == */zoneinfo/* ]]; then tz="${tz#*/zoneinfo/}"; else tz="$(date +%Z)"; fi
+    else
+      tz=UTC
+    fi
+  fi
+  case "$tz" in
+    UTC|Etc/UTC|UCT|Etc/UCT|Universal|Etc/Universal|Zulu|Etc/Zulu) pass "The time zone is UTC (${tz})." ;;
+    *) fail "The time zone is ${tz}, not UTC."
+       fix_hint "timedatectl set-timezone UTC"
+       want_fix "Set the time zone to UTC" fix_timezone ;;
+  esac
+
+  if systemd_up; then
+    if [[ "$OS_FAMILY" == rhel ]]; then
+      units=(chronyd systemd-timesyncd ntpd)
+      fix="dnf -y install chrony && systemctl enable --now chronyd"
+    else
+      units=(chrony systemd-timesyncd ntpsec)
+      if [[ "$OS_VERSION_ID" == 24.04 ]]; then fix="timedatectl set-ntp true"
+      else fix="apt-get -y install chrony && systemctl enable --now chrony"; fi
+    fi
+    for u in "${units[@]}"; do
+      unit_active "${u}.service" && active+=("$u")
+    done
+    if ((${#active[@]} == 0)); then
+      fail "No time service is active."
+      fix_hint "$fix"
+      want_fix "Install and start the time service ($fix)" fix_time_service
+    elif ((${#active[@]} > 1)); then
+      warn "More than one time service is active: ${active[*]}. Use only one time service."
+      fix_hint "systemctl disable --now <unit>"
+    else
+      sync="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)"
+      if [[ "$sync" == yes ]]; then
+        pass "The time service ${active[0]} is active and the clock is synchronized."
+      else
+        warn "The time service ${active[0]} is active, but the clock is not synchronized. This can take some minutes."
+        fix_hint "$(if [[ "${active[0]}" == systemd-timesyncd ]]; then echo "timedatectl timesync-status"; else echo "chronyc tracking"; fi)"
+      fi
+    fi
+  else
+    info "systemd does not operate. The script cannot examine the time service."
+  fi
+
+  hn="$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || true)"
+  case "$hn" in
+    ""|localhost|localhost.localdomain|localhost6|localhost6.localdomain6)
+      warn "The host name is not set (${hn:-empty})."
+      fix_hint "hostnamectl set-hostname <host-name>" ;;
+    *)
+      pass "The host name is ${hn}."
+      if getent hosts "$hn" >/dev/null 2>&1; then
+        pass "The server can resolve its host name ${hn}."
+      else
+        warn "The server cannot resolve its host name ${hn}."
+        fix_hint "printf '127.0.1.1  ${hn}\\n' >> /etc/hosts"
+        want_fix "Add the line '127.0.1.1  ${hn}' to /etc/hosts" fix_hosts_line "$hn"
+      fi ;;
+  esac
+}
+
+# ---------------------------------------------------------------- step 3
+fix_ssh_dir() {
+  local user="$1" home group
+  home="$(user_home "$user")"
+  group="$(id -gn "$user")"
+  chown "${user}:${group}" "${home}/.ssh" || return 1
+  chmod 0700 "${home}/.ssh" || return 1
+  if [[ -f "${home}/.ssh/authorized_keys" ]]; then
+    chown "${user}:${group}" "${home}/.ssh/authorized_keys" || return 1
+    chmod 0600 "${home}/.ssh/authorized_keys" || return 1
+  fi
+  if have restorecon; then restorecon -R "${home}/.ssh"; fi
+}
+
+step_3() {
+  STEP=3
+  local members home perms
+  if have sudo; then
+    pass "The command sudo is installed."
+  else
+    fail "The command sudo is not installed."
+    fix_hint "$(install_cmd sudo)"
+    want_fix "Install the package sudo" pkg_install sudo
+  fi
+  if [[ -z "$ADMIN_USER" ]]; then
+    members="$(getent group "$ADMIN_GROUP" | cut -d: -f4 | tr ',' ' ' || true)"
+    warn "No admin user is given. Members of the group ${ADMIN_GROUP}: ${members:-none}."
+    fix_hint "Run the script again with --admin-user <name>."
+    return 0
+  fi
+  if ! user_exists "$ADMIN_USER"; then
+    fail "The user ${ADMIN_USER} does not exist."
+    fix_hint "useradd -m -s /bin/bash -G ${ADMIN_GROUP} ${ADMIN_USER} && passwd ${ADMIN_USER}"
+    want_fix "Make the user ${ADMIN_USER} in the group ${ADMIN_GROUP} (useradd)" \
+      useradd -m -s /bin/bash -G "$ADMIN_GROUP" "$ADMIN_USER"
+    want_fix_tty "Set the password of ${ADMIN_USER} (passwd ${ADMIN_USER})" passwd "$ADMIN_USER"
+    return 0
+  fi
+  if user_in_admin_group "$ADMIN_USER"; then
+    pass "The user ${ADMIN_USER} is in the group ${ADMIN_GROUP}."
+  else
+    fail "The user ${ADMIN_USER} is not in the group ${ADMIN_GROUP}."
+    fix_hint "usermod -aG ${ADMIN_GROUP} ${ADMIN_USER}"
+    want_fix "Add ${ADMIN_USER} to the group ${ADMIN_GROUP}" usermod -aG "$ADMIN_GROUP" "$ADMIN_USER"
+  fi
+  if [[ "$(user_password_state "$ADMIN_USER")" == set ]]; then
+    pass "The user ${ADMIN_USER} has a password."
+  else
+    fail "The user ${ADMIN_USER} has no password. sudo asks for the password of the user."
+    fix_hint "passwd ${ADMIN_USER}"
+    want_fix_tty "Set the password of ${ADMIN_USER} (passwd ${ADMIN_USER})" passwd "$ADMIN_USER"
+  fi
+  home="$(user_home "$ADMIN_USER")"
+  if user_has_key "$ADMIN_USER"; then
+    pass "The user ${ADMIN_USER} has an SSH key in ${home}/.ssh/authorized_keys."
+  else
+    fail "The user ${ADMIN_USER} has no SSH key in ${home}/.ssh/authorized_keys."
+    fix_hint "On your computer: ssh-copy-id -i ~/.ssh/id_ed25519.pub ${ADMIN_USER}@<server> (chapter 01, step 3)"
+  fi
+  if [[ -d "${home}/.ssh" ]]; then
+    perms="$(stat -c '%U %a' "${home}/.ssh")"
+    [[ -f "${home}/.ssh/authorized_keys" ]] && perms+=" $(stat -c '%U %a' "${home}/.ssh/authorized_keys")"
+    if [[ "$perms" == "${ADMIN_USER} 700" || "$perms" == "${ADMIN_USER} 700 ${ADMIN_USER} 600" ]]; then
+      pass "The owner and the mode of ${home}/.ssh are correct."
+    else
+      warn "The owner or the mode of ${home}/.ssh is not correct (owner and mode: ${perms})."
+      fix_hint "chown -R ${ADMIN_USER}: ${home}/.ssh && chmod 0700 ${home}/.ssh && chmod 0600 ${home}/.ssh/authorized_keys"
+      want_fix "Set the owner ${ADMIN_USER} and the modes 0700 and 0600 on ${home}/.ssh" fix_ssh_dir "$ADMIN_USER"
+    fi
+  fi
+  info "Make sure that ${ADMIN_USER} can log in with the key and can use sudo. The script cannot do this test."
+  fix_hint "On your computer: ssh -o PasswordAuthentication=no ${ADMIN_USER}@<server>, then: sudo -v"
+}
+
+# ---------------------------------------------------------------- step 4
+SSHD_CONF=/etc/ssh/sshd_config.d/01-hardening.conf
+CLOUD_CFG=/etc/cloud/cloud.cfg.d/99-hardening.cfg
+SSHD_DUMP=""
+sshd_value() { awk -v k="$1" '$1 == k {print $2; exit}' <<<"$SSHD_DUMP"; }
+
+# sshd_conf_content: the content of SSHD_CONF. The users in AllowUsers are the admin user and
+# the users of the file now. The port is --ssh-port. Without --ssh-port, the Port lines of
+# the file now stay.
+sshd_conf_content() {
+  local users ports=""
+  users="$( { echo "$ADMIN_USER"
+              [[ -f "$SSHD_CONF" ]] && awk 'tolower($1) == "allowusers" {for (i = 2; i <= NF; i++) print $i}' "$SSHD_CONF"
+            } | awk 'NF && !seen[$0]++' | paste -sd ' ' -)"
+  if ((SSH_PORT_SET)); then
+    [[ "$SSH_PORT" == 22 ]] || ports="$SSH_PORT"
+  elif [[ -f "$SSHD_CONF" ]]; then
+    ports="$(awk 'tolower($1) == "port" {print $2}' "$SSHD_CONF")"
+  fi
+  printf '%s\n' "PermitRootLogin no" "PasswordAuthentication no" "KbdInteractiveAuthentication no" \
+    "MaxAuthTries 4" "AllowUsers ${users}"
+  for p in $ports; do printf 'Port %s\n' "$p"; done
+}
+
+# ssh_change_refused: print the reason if step 4 must not change the SSH server.
+ssh_change_refused() {
+  if [[ -z "$ADMIN_USER" ]]; then echo "No admin user is given. Use --admin-user <name>."
+  elif ! user_exists "$ADMIN_USER"; then echo "The user ${ADMIN_USER} does not exist. Do step 3 first."
+  elif ! user_has_key "$ADMIN_USER"; then echo "The user ${ADMIN_USER} has no SSH key in ~/.ssh/authorized_keys. Do step 3 first."
+  elif ! user_in_admin_group "$ADMIN_USER"; then echo "The user ${ADMIN_USER} is not in the group ${ADMIN_GROUP}. Do step 3 first."
+  elif [[ "$(user_password_state "$ADMIN_USER")" != set ]]; then echo "The user ${ADMIN_USER} has no password. sudo asks for it. Do step 3 first."
+  fi
+}
+
+reload_sshd() {
+  local port_changed="$1"
+  if ! systemd_up; then
+    log "systemd does not operate. Start or reload sshd yourself."
+    return 0
+  fi
+  if [[ "$OS_FAMILY" == ubuntu && "$port_changed" == yes ]] && [[ "$(unit_state ssh.socket)" == enabled ]]; then
+    systemctl daemon-reload || return 1
+    systemctl restart ssh.socket || return 1
+  fi
+  if unit_active "$SSH_UNIT"; then
+    systemctl reload "$SSH_UNIT"
+  elif [[ "$OS_FAMILY" == ubuntu ]] && unit_active ssh.socket; then
+    log "The unit ssh.socket is active. The subsequent SSH connection uses the new configuration."
+  else
+    log "The unit ${SSH_UNIT} is not active. Start it with: systemctl start ${SSH_UNIT}"
+  fi
+}
+
+fix_sshd_conf() {
+  local content old="" bak="" port_changed=no
+  content="$(sshd_conf_content)"
+  [[ -f "$SSHD_CONF" ]] && old="$(cat "$SSHD_CONF")"
+  [[ "$(grep '^Port ' <<<"$old" || true)" == "$(grep '^Port ' <<<"$content" || true)" ]] || port_changed=yes
+  if [[ -f "$SSHD_CONF" && "$old" != "$content" ]]; then
+    bak="${SSHD_CONF}.$(utc_stamp).bak"
+    cp -p "$SSHD_CONF" "$bak"
+    log "Wrote a copy of ${SSHD_CONF}: ${bak}"
+  fi
+  (umask 077; printf '%s\n' "$content" > "$SSHD_CONF") || return 1
+  chmod 0600 "$SSHD_CONF"
+  log "Wrote ${SSHD_CONF}."
+  if [[ "$OS_FAMILY" == ubuntu && ! -d /run/sshd ]]; then mkdir -p /run/sshd; fi
+  if ! sshd -t; then
+    if [[ -n "$bak" ]]; then mv -f "$bak" "$SSHD_CONF"; elif [[ -z "$old" ]]; then rm -f "$SSHD_CONF"; fi
+    log "'sshd -t' found an error. The script put back the old file. The SSH server did not change."
+    return 1
+  fi
+  reload_sshd "$port_changed"
+}
+
+fix_ssh_port_label() {
+  pkg_installed policycoreutils-python-utils || pkg_install policycoreutils-python-utils || return 1
+  semanage port -a -t ssh_port_t -p tcp "$1" || semanage port -m -t ssh_port_t -p tcp "$1"
+}
+
+ssh_port_labeled() {
+  local line
+  line="$(semanage port -l 2>/dev/null | awk '$1 == "ssh_port_t" && $2 == "tcp"' || true)"
+  [[ "$line" =~ [[:space:],]${1}(,|$) ]]
+}
+
+step_4() {
+  STEP=4
+  local ok=1 out="" v users u reason mode
+  if ! have sshd; then
+    info "sshd is not installed. This step does not apply."
+    return 0
+  fi
+  if grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config 2>/dev/null; then
+    pass "/etc/ssh/sshd_config reads the files /etc/ssh/sshd_config.d/*.conf."
+  else
+    fail "/etc/ssh/sshd_config does not read the files /etc/ssh/sshd_config.d/*.conf."
+    fix_hint "Manual work: add the line 'Include /etc/ssh/sshd_config.d/*.conf' at the top of /etc/ssh/sshd_config."
+    ok=0
+  fi
+  if [[ "$OS_FAMILY" == ubuntu && ! -d /run/sshd ]]; then
+    warn "The directory /run/sshd does not exist. 'sshd -T' and 'sshd -t' stop without it."
+    fix_hint "mkdir -p /run/sshd"
+    want_fix "Make the directory /run/sshd" mkdir -p /run/sshd
+  fi
+  SSHD_DUMP=""
+  if out="$(sshd -T 2>&1)"; then
+    SSHD_DUMP="$out"
+    v="$(sshd_value permitrootlogin)"
+    if [[ "$v" == no ]]; then pass "PermitRootLogin is no."
+    else fail "PermitRootLogin is ${v:-unknown}. root can log in through SSH."; ok=0; fi
+    v="$(sshd_value passwordauthentication)"
+    if [[ "$v" == no ]]; then pass "PasswordAuthentication is no."
+    else fail "PasswordAuthentication is ${v:-unknown}. A password login through SSH is possible."; ok=0; fi
+    v="$(sshd_value kbdinteractiveauthentication)"
+    if [[ "$v" == no ]]; then pass "KbdInteractiveAuthentication is no."
+    else fail "KbdInteractiveAuthentication is ${v:-unknown}."; ok=0; fi
+    v="$(sshd_value maxauthtries)"
+    if [[ "$v" =~ ^[0-9]+$ ]] && ((v <= 4)); then pass "MaxAuthTries is ${v}."
+    else fail "MaxAuthTries is ${v:-unknown}. Use 4."; ok=0; fi
+    users="$(sshd_allowed_users | paste -sd ' ' -)"
+    if [[ -n "$ADMIN_USER" ]]; then
+      if [[ " ${users} " == *" ${ADMIN_USER} "* ]]; then pass "AllowUsers contains ${ADMIN_USER} (AllowUsers: ${users})."
+      else fail "AllowUsers does not contain ${ADMIN_USER} (AllowUsers: ${users:-not set})."; ok=0; fi
+    elif u="$(ssh_access_problem)"; then
+      pass "AllowUsers contains ${u}, with an SSH key and in the group ${ADMIN_GROUP} (AllowUsers: ${users})."
+    else
+      fail "$u"; ok=0
+    fi
+    if ((SSH_PORT_SET)); then
+      if [[ " $(sshd_ports | paste -sd ' ' -) " == *" ${SSH_PORT} "* ]]; then pass "sshd uses the port ${SSH_PORT}."
+      else fail "sshd does not use the port ${SSH_PORT} (ports: $(sshd_ports | paste -sd ' ' -))."; ok=0; fi
+    fi
+    ((ok)) || fix_hint "Write ${SSHD_CONF} (chapter 01, step 4), then: sshd -t && systemctl reload ${SSH_UNIT}"
+  else
+    fail "'sshd -T' stopped with an error: $(sed -n 1p <<<"$out")"
+    fix_hint "sshd -t"
+    ok=0
+  fi
+  if ((SSH_PORT_SET)) && [[ "$SSH_PORT" != 22 ]]; then
+    ((SSH_PORT < 1024)) || { warn "The SSH port ${SSH_PORT} is not below 1024. Any user can open a port above 1023."; fix_hint "Use a port below 1024."; }
+    if [[ "$OS_FAMILY" == rhel ]] && selinux_on; then
+      if ssh_port_labeled "$SSH_PORT"; then
+        pass "The port ${SSH_PORT} has the SELinux type ssh_port_t."
+      else
+        fail "The port ${SSH_PORT} does not have the SELinux type ssh_port_t. sshd cannot open it."
+        fix_hint "dnf -y install policycoreutils-python-utils && semanage port -a -t ssh_port_t -p tcp ${SSH_PORT}"
+        ok=0
+      fi
+    fi
+  fi
+  if [[ -f "$SSHD_CONF" ]]; then
+    mode="$(stat -c '%a' "$SSHD_CONF")"
+    if [[ "$mode" == 600 ]]; then pass "The mode of ${SSHD_CONF} is 0600."
+    else warn "The mode of ${SSHD_CONF} is ${mode}, not 0600."; fix_hint "chmod 0600 ${SSHD_CONF}"
+         want_fix "Set the mode 0600 on ${SSHD_CONF}" chmod 0600 "$SSHD_CONF"; fi
+  fi
+  if [[ -d /etc/cloud/cloud.cfg.d ]]; then
+    if grep -qx 'ssh_pwauth: false' "$CLOUD_CFG" 2>/dev/null && grep -qx 'disable_root: true' "$CLOUD_CFG" 2>/dev/null; then
+      pass "${CLOUD_CFG} stops the password login and the root login of cloud-init."
+    else
+      fail "${CLOUD_CFG} does not contain 'ssh_pwauth: false' and 'disable_root: true'. cloud-init can set the password login to on again."
+      fix_hint "printf 'ssh_pwauth: false\\ndisable_root: true\\n' > ${CLOUD_CFG}"
+      want_fix "Write ${CLOUD_CFG}" write_file "$CLOUD_CFG" 0644 $'ssh_pwauth: false\ndisable_root: true'
+    fi
+  fi
+  if ((APPLY)) && ((ok == 0)); then
+    reason="$(ssh_change_refused)"
+    if [[ -n "$reason" ]]; then
+      log "Step 4: the script does not change the SSH server. ${reason}"
+      return 0
+    fi
+    if ((SSH_PORT_SET)) && [[ "$SSH_PORT" != 22 ]]; then
+      if [[ "$OS_FAMILY" == rhel ]] && selinux_on && ! ssh_port_labeled "$SSH_PORT"; then
+        want_fix "Give the port ${SSH_PORT} the SELinux type ssh_port_t (semanage)" fix_ssh_port_label "$SSH_PORT"
+      fi
+      if fw_active && ! firewall_port_allowed "$SSH_PORT"; then
+        want_fix "Open the port ${SSH_PORT}/tcp in the firewall" fw_allow_port "$SSH_PORT"
+      fi
+    fi
+    want_fix "Write ${SSHD_CONF} (AllowUsers ${ADMIN_USER}), test it with 'sshd -t' and load it" fix_sshd_conf
+  fi
+}
+
+# ---------------------------------------------------------------- step 5
+step_5() {
+  STEP=5
+  local uid0 login=() keyinfo=() n f name uid home shell rules
+  n="$(key_count /root/.ssh/authorized_keys)"
+  if ((${n:-0} > 0)); then
+    warn "root has ${n} SSH keys in /root/.ssh/authorized_keys. Remove each key that you do not know."
+    fix_hint "Manual work: edit /root/.ssh/authorized_keys."
+  else
+    pass "root has no SSH keys."
+  fi
+  uid0="$(getent passwd | awk -F: '$3 == 0 && $1 != "root" {print $1}' | paste -sd ' ' - || true)"
+  if [[ -n "$uid0" ]]; then
+    fail "These users have the user ID 0, as root: ${uid0}."
+    fix_hint "Manual work: remove each of these users, or give it a different user ID."
+  else
+    pass "Only root has the user ID 0."
+  fi
+  while IFS=: read -r name _ uid _ _ home shell; do
+    [[ "$uid" =~ ^[0-9]+$ ]] || continue
+    ((uid >= 1000 && uid != 65534)) || continue
+    f="${home}/.ssh/authorized_keys"
+    n="$(key_count "$f")"
+    ((${n:-0} > 0)) && keyinfo+=("${name}: ${n}")
+    [[ "$name" == "$ADMIN_USER" ]] && continue
+    case "$shell" in */nologin|*/false|"") ;; *) login+=("$name") ;; esac
+  done < <(getent passwd || true)
+  if ((${#login[@]} > 0)); then
+    warn "These users can log in: ${login[*]}. Remove each user that you do not use."
+    fix_hint "userdel -r <user>"
+  else
+    pass "No other user with a user ID of 1000 or more can log in."
+  fi
+  if ((${#keyinfo[@]} > 0)); then
+    info "Number of SSH keys of the users: ${keyinfo[*]}. Make sure that you know each key."
+    fix_hint "Manual work: edit ~<user>/.ssh/authorized_keys."
+  fi
+  rules="$(grep -rsE '^[^#]*NOPASSWD' /etc/sudoers /etc/sudoers.d 2>/dev/null | cut -d: -f1 | sort -u | paste -sd ' ' - || true)"
+  if [[ -n "$rules" ]]; then
+    warn "These files have sudo rules with NOPASSWD: ${rules}. First make sure that the user has a password."
+    fix_hint "visudo -f <file> (remove each rule with NOPASSWD)"
+  else
+    pass "No sudo rule has NOPASSWD."
+  fi
+  if systemd_up; then
+    n="$(systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | wc -l)"
+    info "${n} services operate. Remove the agents for monitoring or backup that you do not use."
+    fix_hint "systemctl list-units --type=service --state=running"
+  else
+    info "systemd does not operate. The script cannot examine the services."
+  fi
+}
+
+# ---------------------------------------------------------------- step 6
+fw_allow_port() {
+  local p="$1"
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    if firewall-cmd --state >/dev/null 2>&1; then
+      if [[ "$p" == 22 ]]; then firewall-cmd --permanent --add-service=ssh || return 1
+      else firewall-cmd --permanent --add-port="${p}/tcp" || return 1; fi
+      firewall-cmd --reload
+    elif [[ "$p" == 22 ]]; then
+      firewall-offline-cmd --add-service=ssh
+    else
+      firewall-offline-cmd --add-port="${p}/tcp"
+    fi
+  elif [[ "$p" == 22 ]] && ufw app info OpenSSH >/dev/null 2>&1; then
+    ufw allow OpenSSH
+  else
+    ufw allow "${p}/tcp"
+  fi
+}
+
+fw_enable() {
+  local p
+  for p in $(ssh_ports_wanted); do
+    if ! firewall_port_allowed "$p"; then
+      log "The rules do not permit SSH on the port ${p}. The script does not start the firewall."
+      return 1
+    fi
+  done
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    enable_now firewalld
+  else
+    ufw --force enable
+  fi
+}
+
+fw_remove_cockpit() {
+  local zone services
+  if firewall-cmd --state >/dev/null 2>&1; then
+    zone="$(firewall-cmd --get-default-zone)"
+    services="$(firewall-cmd --permanent --zone="$zone" --list-services)"
+    [[ " ${services} " == *" cockpit "* ]] || return 0
+    firewall-cmd --permanent --zone="$zone" --remove-service=cockpit || return 1
+    firewall-cmd --reload
+  else
+    zone="$(firewall-offline-cmd --get-default-zone)"
+    services="$(firewall-offline-cmd --zone="$zone" --list-services)"
+    [[ " ${services} " == *" cockpit "* ]] || return 0
+    firewall-offline-cmd --zone="$zone" --remove-service-from-zone=cockpit
+  fi
+}
+
+fw_ufw_defaults() { ufw default deny incoming && ufw default allow outgoing; }
+fw_ufw_ipv6() { sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw; }
+
+step_6() {
+  STEP=6
+  local p installed=1 services="" zone="" in_pol="" out_pol=""
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    if ! have firewall-cmd; then
+      installed=0
+      fail "firewalld is not installed."
+      fix_hint "dnf -y install firewalld"
+      want_fix "Install the package firewalld" pkg_install firewalld
+    fi
+  elif ! have ufw; then
+    installed=0
+    fail "ufw is not installed."
+    fix_hint "apt-get -y install ufw"
+    want_fix "Install the package ufw" pkg_install ufw
+  fi
+  if [[ "$OS_FAMILY" == ubuntu ]]; then
+    if ((installed)); then
+      if grep -qx 'IPV6=yes' /etc/default/ufw 2>/dev/null; then
+        pass "ufw makes rules for IPv6 (IPV6=yes)."
+      else
+        fail "The file /etc/default/ufw does not contain IPV6=yes. ufw makes no rules for IPv6."
+        fix_hint "sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw"
+        want_fix "Set IPV6=yes in /etc/default/ufw" fw_ufw_ipv6
+      fi
+      in_pol="$(sed -n 's/^DEFAULT_INPUT_POLICY="\(.*\)"/\1/p' /etc/default/ufw 2>/dev/null || true)"
+      out_pol="$(sed -n 's/^DEFAULT_OUTPUT_POLICY="\(.*\)"/\1/p' /etc/default/ufw 2>/dev/null || true)"
+    fi
+    if [[ "$in_pol" =~ ^(DROP|REJECT)$ && "$out_pol" == ACCEPT ]]; then
+      pass "The default of ufw is: deny (incoming), allow (outgoing)."
+    else
+      fail "The default of ufw is not: deny (incoming), allow (outgoing)."
+      fix_hint "ufw default deny incoming && ufw default allow outgoing"
+      want_fix "Set the default of ufw: deny incoming, allow outgoing" fw_ufw_defaults
+    fi
+  fi
+  for p in $(ssh_ports_wanted); do
+    if ((installed)) && firewall_port_allowed "$p"; then
+      pass "The rules of the firewall permit SSH on the port ${p}."
+    else
+      fail "The rules of the firewall do not permit SSH on the port ${p}."
+      if [[ "$OS_FAMILY" == rhel ]]; then
+        if [[ "$p" == 22 ]]; then fix_hint "firewall-cmd --permanent --add-service=ssh && firewall-cmd --reload (if firewalld is not active: firewall-offline-cmd --add-service=ssh)"
+        else fix_hint "firewall-cmd --permanent --add-port=${p}/tcp && firewall-cmd --reload (if firewalld is not active: firewall-offline-cmd --add-port=${p}/tcp)"; fi
+      elif [[ "$p" == 22 ]]; then fix_hint "ufw allow OpenSSH"
+      else fix_hint "ufw allow ${p}/tcp"; fi
+      want_fix "Permit SSH on the port ${p} in the firewall" fw_allow_port "$p"
+    fi
+  done
+  if fw_active; then
+    pass "The firewall $(pick firewalld ufw) is active."
+  else
+    fail "The firewall $(pick firewalld ufw) is not active."
+    fix_hint "$(pick "systemctl enable --now firewalld" "ufw enable")"
+    want_fix "Start the firewall $(pick firewalld ufw), after a test of the SSH rules" fw_enable
+  fi
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    if ((installed)); then
+      if firewall-cmd --state >/dev/null 2>&1; then
+        zone="$(firewall-cmd --get-default-zone 2>/dev/null || true)"
+        services="$(firewall-cmd --permanent --zone="$zone" --list-services 2>/dev/null || true)"
+      elif have firewall-offline-cmd; then
+        zone="$(firewall-offline-cmd --get-default-zone 2>/dev/null || true)"
+        services="$(firewall-offline-cmd --zone="$zone" --list-services 2>/dev/null || true)"
+      fi
+    fi
+    if [[ " ${services} " == *" cockpit "* ]] || ((installed == 0)); then
+      ((installed)) && warn "The zone ${zone} permits the service cockpit."
+      ((installed)) && fix_hint "firewall-cmd --permanent --remove-service=cockpit && firewall-cmd --reload"
+      want_fix "Remove the service cockpit from the default zone of firewalld" fw_remove_cockpit
+    elif ((installed)); then
+      pass "The zone ${zone} does not permit the service cockpit."
+    fi
+    if [[ " ${services} " == *" dhcpv6-client "* ]]; then
+      info "The zone ${zone} permits dhcpv6-client. Remove it only if the server does not use DHCPv6. The script does not remove it."
+      fix_hint "firewall-cmd --permanent --remove-service=dhcpv6-client && firewall-cmd --reload"
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------- step 7
+step_7() {
+  STEP=7
+  local group u st on=() n_on=0 listen="" mta="" pub="" ports p
+  if systemd_up; then
+    for group in "cockpit.socket" "rpcbind.socket rpcbind.service" "avahi-daemon.socket avahi-daemon.service" \
+                 "cups.socket cups.path cups.service"; do
+      on=()
+      for u in $group; do
+        st="$(unit_state "$u")"
+        if [[ "$st" == enabled || "$st" == enabled-runtime ]] || unit_active "$u"; then on+=("$u"); fi
+      done
+      ((${#on[@]} > 0)) || continue
+      n_on=$((n_on + 1))
+      if [[ "$group" == rpcbind* ]]; then
+        warn "These units are enabled or active: ${on[*]}. Do not disable rpcbind if the server uses NFS version 3."
+      else
+        warn "These units are enabled or active: ${on[*]}."
+      fi
+      fix_hint "systemctl disable --now ${on[*]}"
+      want_fix "Stop and disable ${on[*]}" systemctl disable --now "${on[@]}"
+    done
+    ((n_on > 0)) || pass "No unit of cockpit, rpcbind, avahi-daemon or cups is enabled or active."
+  else
+    info "systemd does not operate. The script cannot examine the units."
+  fi
+  if ! have ss; then
+    info "The command ss is not installed. The script cannot examine the open ports."
+    fix_hint "$(install_cmd "$(pick iproute iproute2)")"
+    return 0
+  fi
+  listen="$(ss -Htuln 2>/dev/null | awk '{print $1, $5}' || true)"
+  mta="$(awk '$1 == "tcp" {print $2}' <<<"$listen" | grep -E ':25$' | grep -Ev '^(127\.|\[::1\]|::1)' | paste -sd ' ' - || true)"
+  if [[ -n "$mta" ]]; then
+    warn "A mail server listens on a public address: ${mta}."
+    fix_hint "systemctl disable --now postfix (or: postconf -e 'inet_interfaces = loopback-only' && systemctl restart postfix)"
+    if systemd_up && unit_active postfix; then
+      want_fix "Stop and disable postfix" systemctl disable --now postfix
+    fi
+  else
+    pass "No mail server listens on a public address (port 25)."
+  fi
+  ports="$(sshd_ports | paste -sd ' ' -)"
+  pub="$(grep -Ev ' (127\.[0-9.]+|\[::1\]|::1|\[::ffff:127\.[0-9.]+\])(%[^:]*)?:[0-9]+$' <<<"$listen" | awk 'NF' | sort -u || true)"
+  for p in $ports; do pub="$(grep -Ev "^tcp .*:${p}\$" <<<"$pub" || true)"; done
+  if [[ -n "$pub" ]]; then
+    info "These sockets listen on addresses that are not loopback addresses: $(paste -sd ',' - <<<"$pub" | sed 's/,/, /g'). Make sure that you know each service."
+    fix_hint "ss -tulpn"
+  fi
+}
+
+# ---------------------------------------------------------------- step 8
+fix_dnf_automatic_conf() {
+  local f=/etc/dnf/automatic.conf
+  [[ -f "$f" ]] || { log "The file ${f} does not exist. Install the package dnf-automatic."; return 1; }
+  backup_file "$f"
+  sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
+         -e 's/^apply_updates *=.*/apply_updates = yes/' "$f" || return 1
+  if ! grep -qE '^upgrade_type *= *security' "$f" || ! grep -qE '^apply_updates *= *yes' "$f"; then
+    log "The file ${f} has no line upgrade_type or apply_updates. Add the lines in the section [commands]."
+    return 1
+  fi
+}
+
+apt_value() { apt-config dump "$1" 2>/dev/null | sed -n "s/^$1 \"\\(.*\\)\";\$/\\1/p" | sed -n 1p; }
+
+step_8() {
+  STEP=8
+  local f=/etc/dnf/automatic.conf t st other=()
+  local apt_file=/etc/apt/apt.conf.d/20auto-upgrades
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    if pkg_installed dnf-automatic; then
+      pass "The package dnf-automatic is installed."
+    else
+      fail "The package dnf-automatic is not installed."
+      fix_hint "dnf -y install dnf-automatic"
+      want_fix "Install the package dnf-automatic" pkg_install dnf-automatic
+    fi
+    if grep -qE '^upgrade_type *= *security' "$f" 2>/dev/null && grep -qE '^apply_updates *= *yes' "$f" 2>/dev/null; then
+      pass "${f} has upgrade_type = security and apply_updates = yes."
+    else
+      fail "${f} does not have upgrade_type = security and apply_updates = yes."
+      fix_hint "sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' -e 's/^apply_updates *=.*/apply_updates = yes/' ${f}"
+      want_fix "Set upgrade_type = security and apply_updates = yes in ${f}" fix_dnf_automatic_conf
+    fi
+    if systemd_up; then
+      if [[ "$(unit_state dnf-automatic.timer)" == enabled ]] && unit_active dnf-automatic.timer; then
+        pass "The timer dnf-automatic.timer is enabled and active."
+      else
+        fail "The timer dnf-automatic.timer is not enabled and active."
+        fix_hint "systemctl enable --now dnf-automatic.timer"
+        want_fix "Enable and start dnf-automatic.timer" enable_now dnf-automatic.timer
+      fi
+      for t in dnf-automatic-install.timer dnf-automatic-download.timer dnf-automatic-notifyonly.timer; do
+        st="$(unit_state "$t")"
+        [[ "$st" == enabled ]] && other+=("$t")
+      done
+      if ((${#other[@]} > 0)); then
+        warn "These timers are enabled: ${other[*]}. They override the settings of ${f}."
+        fix_hint "systemctl disable --now ${other[*]}"
+        want_fix "Stop and disable ${other[*]}" systemctl disable --now "${other[@]}"
+      fi
+    else
+      info "systemd does not operate. The script cannot examine the timer dnf-automatic.timer."
+    fi
+  else
+    if pkg_installed unattended-upgrades; then
+      pass "The package unattended-upgrades is installed."
+    else
+      fail "The package unattended-upgrades is not installed."
+      fix_hint "apt-get -y install unattended-upgrades"
+      want_fix "Install the package unattended-upgrades" pkg_install unattended-upgrades
+    fi
+    if [[ "$(apt_value APT::Periodic::Update-Package-Lists)" == 1 && "$(apt_value APT::Periodic::Unattended-Upgrade)" == 1 ]]; then
+      pass "APT::Periodic::Update-Package-Lists and APT::Periodic::Unattended-Upgrade are \"1\"."
+    else
+      fail "APT::Periodic::Update-Package-Lists and APT::Periodic::Unattended-Upgrade are not both \"1\"."
+      fix_hint "Write ${apt_file} (chapter 01, step 8)."
+      want_fix "Write ${apt_file}" write_file "$apt_file" 0644 \
+        $'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";'
+    fi
+    if systemd_up; then
+      if [[ "$(unit_state apt-daily.timer)" == enabled && "$(unit_state apt-daily-upgrade.timer)" == enabled ]]; then
+        pass "The timers apt-daily.timer and apt-daily-upgrade.timer are enabled."
+      else
+        fail "The timers apt-daily.timer and apt-daily-upgrade.timer are not both enabled."
+        fix_hint "systemctl enable --now apt-daily.timer apt-daily-upgrade.timer"
+        want_fix "Enable and start apt-daily.timer and apt-daily-upgrade.timer" \
+          enable_now apt-daily.timer apt-daily-upgrade.timer
+      fi
+    else
+      info "systemd does not operate. The script cannot examine the timers of apt."
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------- step 9
+fix_selinux_enforcing() {
+  setenforce 1 || return 1
+  backup_file /etc/selinux/config
+  sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
+}
+
+fix_selinux_config() {
+  backup_file /etc/selinux/config
+  sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
+}
+
+fix_selinux_cmdline() {
+  grubby --update-kernel ALL --remove-args selinux || return 1
+  grubby --update-kernel ALL --remove-args enforcing
+}
+
+# fix_selinux_from_disabled: steps 1 to 4 of the procedure for "Disabled" in chapter 01.
+fix_selinux_from_disabled() {
+  pkg_install selinux-policy-targeted policycoreutils grubby || return 1
+  if [[ -f /etc/selinux/config ]]; then
+    backup_file /etc/selinux/config
+    sed -i 's/^SELINUX=.*/SELINUX=permissive/' /etc/selinux/config || return 1
+  fi
+  grep -q '^SELINUX=permissive' /etc/selinux/config 2>/dev/null \
+    || { log "/etc/selinux/config does not contain SELINUX=permissive. Correct the file."; return 1; }
+  fix_selinux_cmdline || return 1
+  touch /.autorelabel || return 1
+  log "Reboot the server now: systemctl reboot. The relabel can take some minutes. Then run the script again."
+}
+
+fix_apparmor() {
+  pkg_installed apparmor || pkg_install apparmor || return 1
+  enable_now apparmor
+}
+
+step_9() {
+  STEP=9
+  local mode cfg cmd
+  if ((IN_CONTAINER)); then
+    info "The script runs in a container. SELinux and AppArmor are functions of the host kernel. The script does not examine them."
+    return 0
+  fi
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    if ! have getenforce; then
+      fail "The command getenforce is not installed."
+      fix_hint "dnf -y install policycoreutils"
+      want_fix "Install the package policycoreutils" pkg_install policycoreutils
+      return 0
+    fi
+    mode="$(getenforce 2>/dev/null || true)"
+    cfg="$(sed -n 's/^SELINUX=//p' /etc/selinux/config 2>/dev/null | sed -n 1p)"
+    cmd="$(grep -Eo '(selinux|enforcing)=[0-9]' /proc/cmdline 2>/dev/null | paste -sd ' ' - || true)"
+    case "$mode" in
+      Enforcing) pass "SELinux is Enforcing." ;;
+      Permissive)
+        fail "SELinux is Permissive."
+        fix_hint "setenforce 1 && sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config"
+        want_fix "Set SELinux to enforcing now and for the subsequent boots. First examine the refused actions: journalctl -b | grep -i 'avc:.*denied'" fix_selinux_enforcing ;;
+      *)
+        fail "SELinux is ${mode:-unknown}."
+        fix_hint "Manual work: the procedure for 'Disabled' in chapter 01, step 9 (packages, SELINUX=permissive, grubby, /.autorelabel, reboot)."
+        want_fix "Prepare SELinux for the first boot with labels (packages, SELINUX=permissive, grubby, /.autorelabel). Make a snapshot first" fix_selinux_from_disabled
+        return 0 ;;
+    esac
+    if [[ "$cfg" == enforcing ]]; then
+      pass "/etc/selinux/config has SELINUX=enforcing."
+    elif [[ "$mode" == Enforcing ]]; then
+      fail "/etc/selinux/config has SELINUX=${cfg:-unknown}. The subsequent boot does not use the mode enforcing."
+      fix_hint "sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config"
+      want_fix "Set SELINUX=enforcing in /etc/selinux/config" fix_selinux_config
+    fi
+    if [[ -n "$cmd" ]]; then
+      fail "The kernel command line has: ${cmd}."
+      fix_hint "grubby --update-kernel ALL --remove-args selinux && grubby --update-kernel ALL --remove-args enforcing"
+      want_fix "Remove the arguments selinux and enforcing from the kernel command line (grubby)" fix_selinux_cmdline
+    else
+      pass "The kernel command line has no argument selinux= or enforcing=."
+    fi
+  else
+    if have aa-enabled && [[ "$(aa-enabled 2>/dev/null || true)" == Yes ]]; then
+      pass "AppArmor is enabled (aa-enabled: Yes)."
+    else
+      fail "AppArmor is not enabled."
+      if grep -qw 'apparmor=0' /proc/cmdline 2>/dev/null; then
+        fix_hint "Manual work: remove apparmor=0 from GRUB_CMDLINE_LINUX in /etc/default/grub, then update-grub and reboot."
+      else
+        fix_hint "apt-get -y install apparmor && systemctl enable --now apparmor"
+        systemd_up && want_fix "Install and start AppArmor" fix_apparmor
+      fi
+    fi
+    if systemd_up; then
+      if unit_active apparmor; then pass "The unit apparmor is active."
+      else fail "The unit apparmor is not active."; fix_hint "systemctl enable --now apparmor"; fi
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------- step 10
+JOURNAL_CONF=/etc/systemd/journald.conf.d/10-hardening.conf
+fix_journal() {
+  mkdir -p /etc/systemd/journald.conf.d || return 1
+  write_file "$JOURNAL_CONF" 0644 $'[Journal]\nStorage=persistent\nSystemMaxUse=500M\nCompress=yes' || return 1
+  if systemd_up; then
+    systemctl restart systemd-journald
+  else
+    log "systemd does not operate. The script cannot restart systemd-journald."
+  fi
+}
+
+fix_swapfile() {
+  local fstype avail
+  [[ ! -e /swapfile ]] || { log "The file /swapfile exists. The script does not change it."; return 1; }
+  fstype="$(findmnt -n -o FSTYPE -T / 2>/dev/null || true)"
+  [[ "$fstype" == ext4 || "$fstype" == xfs ]] \
+    || { log "The file system of / is ${fstype:-unknown}. The procedure is for ext4 and XFS only."; return 1; }
+  avail="$(df -Pk / | awk 'NR == 2 {print $4}')"
+  ((avail > 3 * 1024 * 1024)) || { log "The file system of / has less than 3 GB of free space."; return 1; }
+  install -m 0600 /dev/null /swapfile || return 1
+  dd if=/dev/zero of=/swapfile bs=1M count=2048 conv=notrunc status=progress || return 1
+  mkswap /swapfile || return 1
+  swapon /swapfile || return 1
+  if ! grep -qE '^[[:space:]]*/swapfile[[:space:]]' /etc/fstab 2>/dev/null; then
+    backup_file /etc/fstab
+    printf '/swapfile  none  swap  sw  0  0\n' >> /etc/fstab
+  fi
+}
+
+tmp_size() { if (($(mem_kib) < 1953125)); then echo 512M; else echo 2G; fi; }
+tmp_line() { printf 'tmpfs  /tmp      tmpfs  rw,nosuid,nodev,noexec,relatime,mode=1777,size=%s  0  0' "$(tmp_size)"; }
+SHM_LINE='tmpfs  /dev/shm  tmpfs  rw,nosuid,nodev,noexec,relatime                    0  0'
+
+# fstab_opts <mount point>: "<type> <options>" of the last line in /etc/fstab for the mount point.
+fstab_opts() {
+  awk -v mp="$1" '$0 !~ /^[[:space:]]*#/ && $2 == mp {line = $3 " " $4} END {if (line != "") print line}' /etc/fstab 2>/dev/null || true
+}
+opts_ok() { local o=",${1#* },"; [[ "${1%% *}" == tmpfs && "$o" == *,nosuid,* && "$o" == *,nodev,* && "$o" == *,noexec,* ]]; }
+
+# fix_fstab <mount point> <line>: put the line in /etc/fstab in the place of the lines for the
+# mount point. If 'findmnt --verify' finds an error, put back the old file.
+fix_fstab() {
+  local mp="$1" line="$2" f=/etc/fstab bak="" tmp
+  if [[ -f "$f" ]]; then
+    bak="${f}.$(utc_stamp).bak"
+    cp -p "$f" "$bak"
+    log "Wrote a copy of ${f}: ${bak}"
+  fi
+  tmp="$(mktemp /etc/.fstab.XXXXXX)"
+  if [[ -f "$f" ]]; then awk -v mp="$mp" '$0 ~ /^[[:space:]]*#/ || $2 != mp' "$f" > "$tmp"; fi
+  printf '%s\n' "$line" >> "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$f"
+  if have restorecon; then restorecon "$f" || true; fi
+  if ! findmnt --verify; then
+    if [[ -n "$bak" ]]; then mv -f "$bak" "$f"; else rm -f "$f"; fi
+    log "'findmnt --verify' found an error. The script put back the old /etc/fstab."
+    return 1
+  fi
+  log "Wrote the line for ${mp} in ${f}."
+}
+
+fix_shm() {
+  fix_fstab /dev/shm "$SHM_LINE" || return 1
+  if systemd_up; then systemctl daemon-reload || return 1; fi
+  mount -o remount /dev/shm
+}
+
+fix_tmp() {
+  fix_fstab /tmp "$(tmp_line)" || return 1
+  if systemd_up; then systemctl daemon-reload || true; fi
+  log "Reboot the server to apply the mount of /tmp: systemctl reboot"
+}
+
+step_10() {
+  STEP=10
+  local mem swaps mp now fst
+  if grep -qx 'Storage=persistent' "$JOURNAL_CONF" 2>/dev/null && [[ -d /var/log/journal ]]; then
+    pass "The journal is persistent (${JOURNAL_CONF} and /var/log/journal)."
+  else
+    fail "The journal is not persistent with a limit: ${JOURNAL_CONF} or /var/log/journal does not exist."
+    fix_hint "Write ${JOURNAL_CONF} (chapter 01, step 10), then: systemctl restart systemd-journald"
+    want_fix "Write ${JOURNAL_CONF} and restart systemd-journald" fix_journal
+  fi
+
+  if ((IN_CONTAINER)); then
+    info "The script runs in a container. Swap is a function of the host. The script does not examine it."
+  else
+    mem="$(mem_kib)"
+    swaps="$(swapon --show --noheadings 2>/dev/null || true)"
+    if [[ -n "$swaps" ]]; then
+      pass "The server has swap: $(awk '{print $1 " " $3}' <<<"$swaps" | paste -sd ',' - | sed 's/,/, /g')."
+    elif ((mem < 3906250)); then
+      fail "The server has no swap and less than 4 GB of memory."
+      fix_hint "Make a swap file of 2 GB (chapter 01, step 10)."
+      want_fix "Make the swap file /swapfile of 2 GB with dd, start it and add it to /etc/fstab" fix_swapfile
+    else
+      warn "The server has no swap. It has 4 GB of memory or more."
+      fix_hint "Make a swap file of 2 GB (chapter 01, step 10)."
+      want_fix "Make the swap file /swapfile of 2 GB with dd, start it and add it to /etc/fstab" fix_swapfile
+    fi
+  fi
+
+  for mp in /tmp /dev/shm; do
+    now="$(findmnt -n -o FSTYPE,OPTIONS "$mp" 2>/dev/null | sed -n 1p || true)"
+    fst="$(fstab_opts "$mp")"
+    if [[ -n "$now" ]] && opts_ok "$now"; then
+      pass "${mp} is a tmpfs mount with nosuid, nodev and noexec."
+    elif [[ -n "$fst" ]] && opts_ok "$fst"; then
+      if [[ "$mp" == /tmp ]]; then
+        warn "/etc/fstab has the correct line for /tmp, but the mount is not active yet."
+        fix_hint "systemctl reboot"
+      else
+        warn "/etc/fstab has the correct line for /dev/shm, but the mount does not use it yet."
+        fix_hint "systemctl daemon-reload && mount -o remount /dev/shm"
+        want_fix "Apply the options to /dev/shm (mount -o remount /dev/shm)" mount -o remount /dev/shm
+      fi
+    else
+      fail "${mp} is not a tmpfs mount with nosuid, nodev and noexec (now: ${now:-no mount})."
+      if [[ "$mp" == /tmp ]]; then
+        fix_hint "Add to /etc/fstab: $(tmp_line); then: findmnt --verify && systemctl reboot"
+        want_fix "Write the line for /tmp in /etc/fstab (size=$(tmp_size)). A reboot applies it" fix_tmp
+      else
+        fix_hint "Add to /etc/fstab: ${SHM_LINE}; then: findmnt --verify && systemctl daemon-reload && mount -o remount /dev/shm"
+        want_fix "Write the line for /dev/shm in /etc/fstab and apply it" fix_shm
+      fi
+    fi
+  done
+}
+
+# ---------------------------------------------------------------- step 11
+JAIL_LOCAL=/etc/fail2ban/jail.local
+jail_content() {
+  printf '%s\n' "[DEFAULT]" "bantime = 1h" "findtime = 10m" "maxretry = 5" "" "[sshd]" "enabled = true" "backend = systemd"
+  if ((SSH_PORT_SET)) && [[ "$SSH_PORT" != 22 ]]; then printf 'port = %s\n' "$SSH_PORT"; fi
+}
+
+fix_fail2ban_install() {
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    pkg_installed epel-release || pkg_install epel-release || return 1
+    pkg_install fail2ban
+  else
+    # The script installs without the recommended packages. Thus it names nftables and
+    # python3-systemd (for backend = systemd) here.
+    pkg_install fail2ban nftables python3-systemd
+  fi
+}
+
+fix_fail2ban_start() {
+  fail2ban-client -t || return 1
+  systemctl enable fail2ban || return 1
+  systemctl restart fail2ban || return 1
+  sleep 3
+  unit_active fail2ban || { log "The unit fail2ban is not active after the start. Examine: systemctl status fail2ban"; return 1; }
+}
+
+step_11() {
+  STEP=11
+  local installed=1
+  if have fail2ban-client; then
+    pass "fail2ban is installed."
+  else
+    installed=0
+    fail "fail2ban is not installed."
+    fix_hint "$(pick "dnf -y install epel-release && dnf -y install fail2ban" "apt-get -y install fail2ban")"
+    want_fix "Install fail2ban$(pick " (with the repository EPEL)" "")" fix_fail2ban_install
+  fi
+  if [[ -f "$JAIL_LOCAL" && "$(cat "$JAIL_LOCAL")" == "$(jail_content)" ]]; then
+    pass "${JAIL_LOCAL} has the settings of chapter 01."
+  else
+    if [[ -f "$JAIL_LOCAL" ]]; then warn "${JAIL_LOCAL} is not equal to the settings of chapter 01."
+    else fail "${JAIL_LOCAL} does not exist."; fi
+    fix_hint "Write ${JAIL_LOCAL} (chapter 01, step 11)."
+    want_fix "Write ${JAIL_LOCAL}" write_file "$JAIL_LOCAL" 0644 "$(jail_content)"
+  fi
+  if [[ "$OS_FAMILY" == rhel ]] && ! fw_active; then
+    warn "firewalld is not active. fail2ban blocks addresses with rules in firewalld."
+    fix_hint "Do step 6 first."
+  fi
+  if ! systemd_up; then
+    info "systemd does not operate. The script cannot examine the service fail2ban."
+  elif unit_active fail2ban && ((installed)) && fail2ban-client status sshd >/dev/null 2>&1; then
+    pass "fail2ban is active, with the jail sshd."
+  else
+    fail "fail2ban is not active with the jail sshd."
+    fix_hint "fail2ban-client -t && systemctl enable --now fail2ban"
+    want_fix "Test the configuration (fail2ban-client -t) and start fail2ban" fix_fail2ban_start
+  fi
+}
+
+# ---------------------------------------------------------------- main
+run_steps() {
+  local n
+  for n in "${STEPS[@]}"; do
+    case "$n" in
+      0) step_0 ;; 1) step_1 ;; 2) step_2 ;; 3) step_3 ;; 4) step_4 ;; 5) step_5 ;;
+      6) step_6 ;; 7) step_7 ;; 8) step_8 ;; 9) step_9 ;; 10) step_10 ;; 11) step_11 ;;
+      *) ;;
+    esac
+    if ((APPLY)); then run_fixes; fi
+  done
+  if [[ -z "$ONLY" ]]; then
+    STEP=11
+    info "fail2ban is optional. The script examines it only with --only 11."
+    fix_hint "$0 --only 11"
+  fi
+}
+
+need_root
+detect_os
+detect_virt
+log "immediate.sh: mode $( ((APPLY)) && echo apply || echo report). OS: ${OS_NAME}. Steps: ${STEPS[*]}."
+run_steps
+if ((APPLY)); then
+  log "Changes: ${N_DONE} done, ${N_ERROR} failed, ${N_NOT_DONE} not done (no confirmation)."
+  log "The report after the changes:"
+  APPLY=0
+  N_PASS=0; N_WARN=0; N_FAIL=0; N_INFO=0
+  run_steps
+fi
+log "Result: ${N_PASS} PASS, ${N_WARN} WARN, ${N_FAIL} FAIL, ${N_INFO} INFO."
+if ((N_FAIL > 0)); then
+  log "Read the section of chapter 01 for each line FAIL. Then run the script again."
+  exit 1
+fi
+exit 0
