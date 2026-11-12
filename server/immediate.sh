@@ -10,19 +10,27 @@
 # Run the script as root on the VPS. The step numbers are the section numbers of
 # 01-immediate-steps.md.
 #
+# Operating systems: AlmaLinux, Rocky Linux and RHEL (9 and 10), Fedora Linux (44 and
+# higher; Server and Workstation) and Ubuntu (24.04 and 26.04). On Fedora Workstation, the
+# script does not install or start an SSH server, and it does not disable the desktop services.
+#
 # Report mode (the default): the script changes nothing. For each item of a step, it
 # prints one line:
 #   PASS|WARN|FAIL|INFO  step <n>: <text>
-# Under each WARN line and each FAIL line, and under some INFO lines, the line
-# "Fix: <command>" gives the command or the manual work that corrects the item.
+# A line "Fix: <command>" follows the WARN items and the FAIL items, and some INFO
+# items. It gives the command or the manual work that corrects them. In step 4, one
+# Fix line follows all FAIL lines of the sshd values.
 #
 # --apply: the script examines each step, and then it does the changes for the items
 # that are not PASS. Before each change, it asks for a confirmation (y/N). If there is
 # no answer "y", it does not do the change. After all steps, it shows the report again.
-# - The script keeps a copy of each file that it replaces: <file>.<yyyy-MM-dd_HH-mm-ss>.bak
-# - The script never reboots the server. If a reboot is necessary, it tells you.
+# - The script keeps a copy of each file that it replaces or extends:
+#   <file>.<yyyy-MM-dd_HH-mm-ss>.bak
+# - The script never reboots the server. If a change is done but a reboot is necessary
+#   to apply it, the script tells you ("done, a reboot is necessary").
 # - Step 4 does not change the SSH server if the admin user has no SSH key,
-#   no password or is not in the group for sudo.
+#   no password or is not in the group for sudo. It also does not change the SSH
+#   server if /etc/ssh/sshd_config has no line 'Include /etc/ssh/sshd_config.d/*.conf'.
 # - Some items stay manual work, for example the SSH key on your computer.
 #
 # Options:
@@ -40,8 +48,11 @@
 # Step 12 (backups) is manual work. The script has no step 12.
 #
 # Exit codes:
-#   0  No item has the result FAIL. With --apply: in the report after the changes.
-#   1  One item or more has the result FAIL, or an error occurred.
+#   0  No item has the result FAIL. With --apply: no item has the result FAIL in the
+#      report after the changes, and no change failed. A reboot that is necessary
+#      does not change the exit code.
+#   1  One item or more has the result FAIL, or an error occurred. With --apply: also
+#      if one change or more failed.
 #   2  The usage is not correct.
 set -euo pipefail
 
@@ -158,9 +169,18 @@ detect_virt() {
 }
 
 # ssh_ports_wanted: the ports that the firewall must permit for SSH. These are the ports
-# of the SSH server now and the port of --ssh-port.
+# of the SSH server now and the port of --ssh-port. If sshd is not installed, only the
+# port of --ssh-port.
 ssh_ports_wanted() {
-  { sshd_ports; ((SSH_PORT_SET)) && echo "$SSH_PORT"; } | awk '!seen[$0]++'
+  { if have sshd; then sshd_ports; fi; ((SSH_PORT_SET)) && echo "$SSH_PORT"; } | awk '!seen[$0]++'
+}
+
+# is_desktop: Fedora with a desktop (Fedora Workstation, or a display manager is enabled).
+# On a desktop, the script does not disable the desktop services, and it reports
+# the automatic updates of GNOME Software (PackageKit).
+is_desktop() {
+  is_fedora || return 1
+  [[ "$OS_VARIANT_ID" == workstation || -e /etc/systemd/system/display-manager.service ]]
 }
 
 fw_active() {
@@ -196,6 +216,10 @@ want_fix_tty() {
 N_DONE=0
 N_NOT_DONE=0
 N_ERROR=0
+N_REBOOT=0
+# need_reboot <text>: a fix calls this if its change is done, but only a reboot applies it.
+FIX_REBOOT=""
+need_reboot() { FIX_REBOOT="$1"; }
 # ask <question>: confirm, and start a new line if the answer did not come from a terminal.
 ask() {
   local rc=0
@@ -209,12 +233,16 @@ run_fixes() {
     if ask "Step ${STEP}: ${FIX_Q[i]}?"; then
       log "Step ${STEP}: start: ${FIX_Q[i]}"
       rc=0
+      FIX_REBOOT=""
       if ((FIX_TTY[i])); then
         eval "${FIX_C[i]}" || rc=$?
       else
         eval "${FIX_C[i]}" </dev/null || rc=$?
       fi
-      if ((rc == 0)); then
+      if ((rc == 0)) && [[ -n "$FIX_REBOOT" ]]; then
+        N_DONE=$((N_DONE + 1)); N_REBOOT=$((N_REBOOT + 1))
+        log "Step ${STEP}: done, a reboot is necessary: ${FIX_REBOOT}"
+      elif ((rc == 0)); then
         N_DONE=$((N_DONE + 1)); log "Step ${STEP}: done."
       else
         N_ERROR=$((N_ERROR + 1)); log "Step ${STEP}: the change failed (exit code ${rc}). Read the output above."
@@ -285,20 +313,29 @@ step_1() {
       warn "dnf check-update stopped with the exit code ${rc}. The script cannot find the updates."
       fix_hint "dnf check-update"
     fi
-    if have needs-restarting; then
+    # Fedora (dnf5): the command is "dnf needs-restarting" from the package dnf5-plugins.
+    # AlmaLinux, Rocky Linux and RHEL (dnf4): the command needs-restarting from dnf-utils.
+    local nr_cmd="needs-restarting" nr_pkg="dnf-utils" nr_ok=0
+    if is_fedora; then
+      nr_cmd="dnf needs-restarting" nr_pkg="dnf5-plugins"
+      dnf needs-restarting --help >/dev/null 2>&1 && nr_ok=1
+    else
+      have needs-restarting && nr_ok=1
+    fi
+    if ((nr_ok)); then
       rc=0
-      needs-restarting -r >/dev/null 2>&1 || rc=$?
+      ${nr_cmd} -r >/dev/null 2>&1 || rc=$?
       case "$rc" in
-        0) pass "No reboot is necessary (needs-restarting -r)." ;;
+        0) pass "No reboot is necessary (${nr_cmd} -r)." ;;
         1) warn "A reboot is necessary, for example after an update of the kernel."
            fix_hint "systemctl reboot" ;;
-        *) warn "needs-restarting -r stopped with the exit code ${rc}."
-           fix_hint "needs-restarting -r" ;;
+        *) warn "${nr_cmd} -r stopped with the exit code ${rc}."
+           fix_hint "${nr_cmd} -r" ;;
       esac
     else
-      info "The command needs-restarting is not installed. The script cannot find if a reboot is necessary."
-      fix_hint "dnf -y install dnf-utils"
-      want_fix "Install the package dnf-utils (needs-restarting)" pkg_install dnf-utils
+      info "The command ${nr_cmd} is not installed. The script cannot find if a reboot is necessary."
+      fix_hint "dnf -y install ${nr_pkg}"
+      want_fix "Install the package ${nr_pkg} (${nr_cmd})" pkg_install "$nr_pkg"
     fi
   else
     if ! compgen -G '/var/lib/apt/lists/*_Packages*' >/dev/null; then
@@ -354,7 +391,10 @@ fix_time_service() {
   fi
 }
 
-fix_hosts_line() { printf '127.0.1.1  %s\n' "$1" >> /etc/hosts; }
+fix_hosts_line() {
+  backup_file /etc/hosts || return 1
+  printf '127.0.1.1  %s\n' "$1" >> /etc/hosts
+}
 
 step_2() {
   STEP=2
@@ -456,7 +496,7 @@ fix_ssh_dir() {
 
 step_3() {
   STEP=3
-  local members home perms
+  local members home perms hint
   if have sudo; then
     pass "The command sudo is installed."
   else
@@ -506,7 +546,11 @@ step_3() {
       pass "The owner and the mode of ${home}/.ssh are correct."
     else
       warn "The owner or the mode of ${home}/.ssh is not correct (owner and mode: ${perms})."
-      fix_hint "chown -R ${ADMIN_USER}: ${home}/.ssh && chmod 0700 ${home}/.ssh && chmod 0600 ${home}/.ssh/authorized_keys"
+      hint="chown ${ADMIN_USER}: ${home}/.ssh && chmod 0700 ${home}/.ssh"
+      [[ -f "${home}/.ssh/authorized_keys" ]] \
+        && hint+=" && chown ${ADMIN_USER}: ${home}/.ssh/authorized_keys && chmod 0600 ${home}/.ssh/authorized_keys"
+      have restorecon && hint+=" && restorecon -R ${home}/.ssh"
+      fix_hint "$hint"
       want_fix "Set the owner ${ADMIN_USER} and the modes 0700 and 0600 on ${home}/.ssh" fix_ssh_dir "$ADMIN_USER"
     fi
   fi
@@ -518,7 +562,8 @@ step_3() {
 SSHD_CONF=/etc/ssh/sshd_config.d/01-hardening.conf
 CLOUD_CFG=/etc/cloud/cloud.cfg.d/99-hardening.cfg
 SSHD_DUMP=""
-sshd_value() { awk -v k="$1" '$1 == k {print $2; exit}' <<<"$SSHD_DUMP"; }
+# The keys of sshd -T can be in mixed case (OpenSSH 10.5). k is in lower case.
+sshd_value() { awk -v k="$1" 'tolower($1) == k {print $2; exit}' <<<"$SSHD_DUMP"; }
 
 # sshd_conf_content: the content of SSHD_CONF. The users in AllowUsers are the admin user and
 # the users of the file now. The port is --ssh-port. Without --ssh-port, the Port lines of
@@ -538,9 +583,20 @@ sshd_conf_content() {
   for p in $ports; do printf 'Port %s\n' "$p"; done
 }
 
+# sshd_has_include: true if /etc/ssh/sshd_config reads the files /etc/ssh/sshd_config.d/*.conf.
+# Without this line, the file SSHD_CONF has no effect.
+sshd_has_include() {
+  grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config 2>/dev/null
+}
+
 # ssh_change_refused: print the reason if step 4 must not change the SSH server.
+# The script does not add the Include line itself: the line also activates all other
+# files in /etc/ssh/sshd_config.d/ and changes which values sshd uses first.
+# 'sshd -t' does not find that problem. The admin must examine these files first.
 ssh_change_refused() {
-  if [[ -z "$ADMIN_USER" ]]; then echo "No admin user is given. Use --admin-user <name>."
+  if ! sshd_has_include; then
+    echo "/etc/ssh/sshd_config does not read /etc/ssh/sshd_config.d/*.conf. Without this line, ${SSHD_CONF} has no effect. Add the line 'Include /etc/ssh/sshd_config.d/*.conf' yourself (manual work)."
+  elif [[ -z "$ADMIN_USER" ]]; then echo "No admin user is given. Use --admin-user <name>."
   elif ! user_exists "$ADMIN_USER"; then echo "The user ${ADMIN_USER} does not exist. Do step 3 first."
   elif ! user_has_key "$ADMIN_USER"; then echo "The user ${ADMIN_USER} has no SSH key in ~/.ssh/authorized_keys. Do step 3 first."
   elif ! user_in_admin_group "$ADMIN_USER"; then echo "The user ${ADMIN_USER} is not in the group ${ADMIN_GROUP}. Do step 3 first."
@@ -602,16 +658,21 @@ ssh_port_labeled() {
 
 step_4() {
   STEP=4
-  local ok=1 out="" v users u reason mode
+  local ok=1 out="" v users u reason mode early
   if ! have sshd; then
-    info "sshd is not installed. This step does not apply."
+    info "sshd is not installed. This step does not apply. The script does not install an SSH server."
+    fix_hint "Only if SSH is necessary: $(install_cmd openssh-server), then do this step again before you start sshd."
     return 0
   fi
-  if grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config 2>/dev/null; then
+  if [[ "$OS_FAMILY" == rhel ]] && systemd_up && ! unit_active sshd && ! unit_active sshd.socket; then
+    info "sshd is installed, but it is not active (sshd.service: $(unit_state sshd)). The script examines the configuration. The script does not start sshd."
+    fix_hint "Only if SSH is necessary: complete steps 3 and 4, then: systemctl enable --now sshd"
+  fi
+  if sshd_has_include; then
     pass "/etc/ssh/sshd_config reads the files /etc/ssh/sshd_config.d/*.conf."
   else
-    fail "/etc/ssh/sshd_config does not read the files /etc/ssh/sshd_config.d/*.conf."
-    fix_hint "Manual work: add the line 'Include /etc/ssh/sshd_config.d/*.conf' at the top of /etc/ssh/sshd_config."
+    fail "/etc/ssh/sshd_config does not read the files /etc/ssh/sshd_config.d/*.conf. ${SSHD_CONF} has no effect without it."
+    fix_hint "Manual work: examine the files in /etc/ssh/sshd_config.d/. Then add the line 'Include /etc/ssh/sshd_config.d/*.conf' at the top of /etc/ssh/sshd_config, and run 'sshd -t'. The script does not write ${SSHD_CONF} before you do this."
     ok=0
   fi
   if [[ "$OS_FAMILY" == ubuntu && ! -d /run/sshd ]]; then
@@ -648,6 +709,15 @@ step_4() {
       else fail "sshd does not use the port ${SSH_PORT} (ports: $(sshd_ports | paste -sd ' ' -))."; ok=0; fi
     fi
     ((ok)) || fix_hint "Write ${SSHD_CONF} (chapter 01, step 4), then: sshd -t && systemctl reload ${SSH_UNIT}"
+    if ((ok == 0)) && [[ -f "$SSHD_CONF" ]]; then
+      # sshd uses the first value of a key. A file that sorts before SSHD_CONF wins.
+      early="$(find "$(dirname "$SSHD_CONF")" -maxdepth 1 -name '*.conf' -printf '%f\n' 2>/dev/null \
+        | LC_ALL=C sort | awk -v me="$(basename "$SSHD_CONF")" '$0 < me' | paste -sd ' ' -)"
+      if [[ -n "$early" ]]; then
+        warn "These files come before $(basename "$SSHD_CONF"), and sshd uses their values first: ${early}"
+        fix_hint "Manual work: remove the SSH settings from these files, or remove the files."
+      fi
+    fi
   else
     fail "'sshd -T' stopped with an error: $(sed -n 1p <<<"$out")"
     fix_hint "sshd -t"
@@ -802,12 +872,28 @@ fw_remove_cockpit() {
   fi
 }
 
+# fw_set_zone <zone>: permit SSH in the zone, then make it the default zone of firewalld.
+fw_set_zone() {
+  local z="$1" p cmd=(firewall-offline-cmd)
+  firewall-cmd --state >/dev/null 2>&1 && cmd=(firewall-cmd --permanent)
+  for p in $(ssh_ports_wanted); do
+    if [[ "$p" == 22 ]]; then "${cmd[@]}" --zone="$z" --add-service=ssh || return 1
+    else "${cmd[@]}" --zone="$z" --add-port="${p}/tcp" || return 1; fi
+  done
+  if firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd --reload || return 1
+    firewall-cmd --set-default-zone="$z"
+  else
+    firewall-offline-cmd --set-default-zone="$z"
+  fi
+}
+
 fw_ufw_defaults() { ufw default deny incoming && ufw default allow outgoing; }
 fw_ufw_ipv6() { sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw; }
 
 step_6() {
   STEP=6
-  local p installed=1 services="" zone="" in_pol="" out_pol=""
+  local p installed=1 services="" zone="" in_pol="" out_pol="" ports="" ranges=""
   if [[ "$OS_FAMILY" == rhel ]]; then
     if ! have firewall-cmd; then
       installed=0
@@ -841,6 +927,7 @@ step_6() {
       want_fix "Set the default of ufw: deny incoming, allow outgoing" fw_ufw_defaults
     fi
   fi
+  have sshd || ((SSH_PORT_SET)) || info "sshd is not installed. The script does not examine the firewall rules for SSH."
   for p in $(ssh_ports_wanted); do
     if ((installed)) && firewall_port_allowed "$p"; then
       pass "The rules of the firewall permit SSH on the port ${p}."
@@ -866,9 +953,22 @@ step_6() {
       if firewall-cmd --state >/dev/null 2>&1; then
         zone="$(firewall-cmd --get-default-zone 2>/dev/null || true)"
         services="$(firewall-cmd --permanent --zone="$zone" --list-services 2>/dev/null || true)"
+        ports="$(firewall-cmd --permanent --zone="$zone" --list-ports 2>/dev/null || true)"
       elif have firewall-offline-cmd; then
         zone="$(firewall-offline-cmd --get-default-zone 2>/dev/null || true)"
         services="$(firewall-offline-cmd --zone="$zone" --list-services 2>/dev/null || true)"
+        ports="$(firewall-offline-cmd --zone="$zone" --list-ports 2>/dev/null || true)"
+      fi
+    fi
+    # The zone FedoraWorkstation of Fedora opens the ports 1025-65535 (TCP and UDP).
+    ranges="$(tr ' ' '\n' <<<"$ports" | grep -E '^[0-9]+-[0-9]+/' | paste -sd ' ' - || true)"
+    if [[ -n "$ranges" ]]; then
+      warn "The zone ${zone} opens these port ranges: ${ranges}. Each service that listens on a port in a range is open to the network."
+      if [[ "$zone" == FedoraWorkstation ]]; then
+        fix_hint "firewall-cmd --info-zone=public, then: firewall-cmd --permanent --zone=public --add-service=ssh && firewall-cmd --reload && firewall-cmd --set-default-zone=public"
+        want_fix "Make public the default zone of firewalld (with the SSH rules), in the place of ${zone}" fw_set_zone public
+      else
+        fix_hint "firewall-cmd --permanent --zone=${zone} --remove-port=<range> && firewall-cmd --reload"
       fi
     fi
     if [[ " ${services} " == *" cockpit "* ]] || ((installed == 0)); then
@@ -881,6 +981,11 @@ step_6() {
     if [[ " ${services} " == *" dhcpv6-client "* ]]; then
       info "The zone ${zone} permits dhcpv6-client. Remove it only if the server does not use DHCPv6. The script does not remove it."
       fix_hint "firewall-cmd --permanent --remove-service=dhcpv6-client && firewall-cmd --reload"
+    fi
+    if [[ " ${services} " == *" mdns "* ]]; then
+      # The public zone of Fedora permits mdns (port 5353/udp, for avahi-daemon).
+      info "The zone ${zone} permits mdns (5353/udp). Remove it if the server does not use network discovery (avahi-daemon). The script does not remove it."
+      fix_hint "firewall-cmd --permanent --remove-service=mdns && firewall-cmd --reload"
     fi
   fi
 }
@@ -899,7 +1004,11 @@ step_7() {
       done
       ((${#on[@]} > 0)) || continue
       n_on=$((n_on + 1))
-      if [[ "$group" == rpcbind* ]]; then
+      if is_desktop && [[ "$group" == avahi* || "$group" == cups* ]]; then
+        info "These units are enabled or active: ${on[*]}. This is a desktop: the script does not disable them. Disable them if you do not use printers or network discovery."
+        fix_hint "systemctl disable --now ${on[*]}"
+        continue
+      elif [[ "$group" == rpcbind* ]]; then
         warn "These units are enabled or active: ${on[*]}. Do not disable rpcbind if the server uses NFS version 3."
       else
         warn "These units are enabled or active: ${on[*]}."
@@ -937,9 +1046,18 @@ step_7() {
 }
 
 # ---------------------------------------------------------------- step 8
+# The settings of dnf-automatic. On Fedora (dnf5), the file /etc/dnf/automatic.conf does not
+# exist after the installation, but dnf5 automatic reads it. Its settings have priority over
+# /etc/dnf/dnf5-plugins/automatic.conf. The script makes it from the default file of dnf5.
+DNF5_AUTOMATIC_DEFAULT=/usr/share/dnf5/dnf5-plugins/automatic.conf
+
 fix_dnf_automatic_conf() {
   local f=/etc/dnf/automatic.conf
-  [[ -f "$f" ]] || { log "The file ${f} does not exist. Install the package dnf-automatic."; return 1; }
+  if [[ ! -f "$f" ]] && is_fedora && [[ -f "$DNF5_AUTOMATIC_DEFAULT" ]]; then
+    install -m 0644 "$DNF5_AUTOMATIC_DEFAULT" "$f" || return 1
+    log "Wrote ${f}: a copy of ${DNF5_AUTOMATIC_DEFAULT}."
+  fi
+  [[ -f "$f" ]] || { log "The file ${f} does not exist. Install the package $(dnf_automatic_pkg)."; return 1; }
   backup_file "$f"
   sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
          -e 's/^apply_updates *=.*/apply_updates = yes/' "$f" || return 1
@@ -949,34 +1067,51 @@ fix_dnf_automatic_conf() {
   fi
 }
 
+# Fedora (dnf5): the package dnf5-plugin-automatic and the timer dnf5-automatic.timer.
+dnf_automatic_pkg() { if is_fedora; then echo dnf5-plugin-automatic; else echo dnf-automatic; fi; }
+dnf_automatic_timer() { if is_fedora; then echo dnf5-automatic.timer; else echo dnf-automatic.timer; fi; }
+
 apt_value() { apt-config dump "$1" 2>/dev/null | sed -n "s/^$1 \"\\(.*\\)\";\$/\\1/p" | sed -n 1p; }
 
 step_8() {
   STEP=8
-  local f=/etc/dnf/automatic.conf t st other=()
+  local f=/etc/dnf/automatic.conf t st other=() pkg timer bad=fail
   local apt_file=/etc/apt/apt.conf.d/20auto-upgrades
   if [[ "$OS_FAMILY" == rhel ]]; then
-    if pkg_installed dnf-automatic; then
-      pass "The package dnf-automatic is installed."
+    pkg="$(dnf_automatic_pkg)"
+    timer="$(dnf_automatic_timer)"
+    if is_desktop; then
+      # On a desktop, GNOME Software (PackageKit) can download the updates and install them
+      # at the subsequent reboot. The script does not change it. Use one of the two.
+      bad=warn
+      info "This is a desktop. GNOME Software (PackageKit) can install updates at a reboot (offline updates). Use one method: dnf-automatic, or the settings of GNOME Software."
+      fix_hint "Manual work: examine the automatic updates in the preferences of GNOME Software."
+    fi
+    if pkg_installed "$pkg"; then
+      pass "The package ${pkg} is installed."
     else
-      fail "The package dnf-automatic is not installed."
-      fix_hint "dnf -y install dnf-automatic"
-      want_fix "Install the package dnf-automatic" pkg_install dnf-automatic
+      "$bad" "The package ${pkg} is not installed."
+      fix_hint "dnf -y install ${pkg}"
+      want_fix "Install the package ${pkg}" pkg_install "$pkg"
     fi
     if grep -qE '^upgrade_type *= *security' "$f" 2>/dev/null && grep -qE '^apply_updates *= *yes' "$f" 2>/dev/null; then
       pass "${f} has upgrade_type = security and apply_updates = yes."
     else
-      fail "${f} does not have upgrade_type = security and apply_updates = yes."
-      fix_hint "sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' -e 's/^apply_updates *=.*/apply_updates = yes/' ${f}"
+      "$bad" "${f} does not have upgrade_type = security and apply_updates = yes."
+      if is_fedora && [[ ! -f "$f" ]]; then
+        fix_hint "cp ${DNF5_AUTOMATIC_DEFAULT} ${f}, then set upgrade_type = security and apply_updates = yes in ${f}"
+      else
+        fix_hint "sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' -e 's/^apply_updates *=.*/apply_updates = yes/' ${f}"
+      fi
       want_fix "Set upgrade_type = security and apply_updates = yes in ${f}" fix_dnf_automatic_conf
     fi
     if systemd_up; then
-      if [[ "$(unit_state dnf-automatic.timer)" == enabled ]] && unit_active dnf-automatic.timer; then
-        pass "The timer dnf-automatic.timer is enabled and active."
+      if [[ "$(unit_state "$timer")" == enabled ]] && unit_active "$timer"; then
+        pass "The timer ${timer} is enabled and active."
       else
-        fail "The timer dnf-automatic.timer is not enabled and active."
-        fix_hint "systemctl enable --now dnf-automatic.timer"
-        want_fix "Enable and start dnf-automatic.timer" enable_now dnf-automatic.timer
+        "$bad" "The timer ${timer} is not enabled and active."
+        fix_hint "systemctl enable --now ${timer}"
+        want_fix "Enable and start ${timer}" enable_now "$timer"
       fi
       for t in dnf-automatic-install.timer dnf-automatic-download.timer dnf-automatic-notifyonly.timer; do
         st="$(unit_state "$t")"
@@ -988,7 +1123,7 @@ step_8() {
         want_fix "Stop and disable ${other[*]}" systemctl disable --now "${other[@]}"
       fi
     else
-      info "systemd does not operate. The script cannot examine the timer dnf-automatic.timer."
+      info "systemd does not operate. The script cannot examine the timer ${timer}."
     fi
   else
     if pkg_installed unattended-upgrades; then
@@ -1035,7 +1170,8 @@ fix_selinux_config() {
 
 fix_selinux_cmdline() {
   grubby --update-kernel ALL --remove-args selinux || return 1
-  grubby --update-kernel ALL --remove-args enforcing
+  grubby --update-kernel ALL --remove-args enforcing || return 1
+  need_reboot "the kernel command line changes at the subsequent boot. Run: systemctl reboot"
 }
 
 # fix_selinux_from_disabled: steps 1 to 4 of the procedure for "Disabled" in chapter 01.
@@ -1049,7 +1185,7 @@ fix_selinux_from_disabled() {
     || { log "/etc/selinux/config does not contain SELINUX=permissive. Correct the file."; return 1; }
   fix_selinux_cmdline || return 1
   touch /.autorelabel || return 1
-  log "Reboot the server now: systemctl reboot. The relabel can take some minutes. Then run the script again."
+  need_reboot "SELinux starts at the subsequent boot. Run: systemctl reboot. The relabel can take some minutes. Then run the script again."
 }
 
 fix_apparmor() {
@@ -1059,7 +1195,7 @@ fix_apparmor() {
 
 step_9() {
   STEP=9
-  local mode cfg cmd
+  local mode cfg cmd aa_ok=0
   if ((IN_CONTAINER)); then
     info "The script runs in a container. SELinux and AppArmor are functions of the host kernel. The script does not examine them."
     return 0
@@ -1103,10 +1239,11 @@ step_9() {
   else
     if have aa-enabled && [[ "$(aa-enabled 2>/dev/null || true)" == Yes ]]; then
       pass "AppArmor is enabled (aa-enabled: Yes)."
+      aa_ok=1
     else
       fail "AppArmor is not enabled."
       if grep -qw 'apparmor=0' /proc/cmdline 2>/dev/null; then
-        fix_hint "Manual work: remove apparmor=0 from GRUB_CMDLINE_LINUX in /etc/default/grub, then update-grub and reboot."
+        fix_hint "Manual work: remove apparmor=0 from GRUB_CMDLINE_LINUX and GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and in the files in /etc/default/grub.d/. Then run update-grub and reboot."
       else
         fix_hint "apt-get -y install apparmor && systemctl enable --now apparmor"
         systemd_up && want_fix "Install and start AppArmor" fix_apparmor
@@ -1114,7 +1251,12 @@ step_9() {
     fi
     if systemd_up; then
       if unit_active apparmor; then pass "The unit apparmor is active."
-      else fail "The unit apparmor is not active."; fix_hint "systemctl enable --now apparmor"; fi
+      else
+        fail "The unit apparmor is not active."
+        fix_hint "systemctl enable --now apparmor"
+        # If AppArmor is not enabled, fix_apparmor above starts the unit.
+        if ((aa_ok)); then want_fix "Enable and start the unit apparmor" enable_now apparmor; fi
+      fi
     fi
   fi
 }
@@ -1188,10 +1330,25 @@ fix_shm() {
   mount -o remount /dev/shm
 }
 
+# remount_tmp: apply the line for /tmp in /etc/fstab to the mount now, if possible.
+# If /tmp is a tmpfs mount (for example tmp.mount on Fedora), 'mount -o remount /tmp' applies
+# the options. If /tmp is not a tmpfs mount, or if the remount fails, only a reboot applies
+# the line. The line in /etc/fstab is correct. Thus the change is done, not failed.
+remount_tmp() {
+  if systemd_up; then systemctl daemon-reload || true; fi
+  if [[ "$(findmnt -n -o FSTYPE /tmp 2>/dev/null | sed -n 1p || true)" == tmpfs ]]; then
+    if mount -o remount /tmp; then
+      log "Applied the options to /tmp (mount -o remount /tmp)."
+      return 0
+    fi
+    log "The command 'mount -o remount /tmp' failed. The line for /tmp in /etc/fstab is correct."
+  fi
+  need_reboot "the line for /tmp in /etc/fstab applies at the subsequent boot. Run: systemctl reboot"
+}
+
 fix_tmp() {
   fix_fstab /tmp "$(tmp_line)" || return 1
-  if systemd_up; then systemctl daemon-reload || true; fi
-  log "Reboot the server to apply the mount of /tmp: systemctl reboot"
+  remount_tmp
 }
 
 step_10() {
@@ -1231,7 +1388,12 @@ step_10() {
     elif [[ -n "$fst" ]] && opts_ok "$fst"; then
       if [[ "$mp" == /tmp ]]; then
         warn "/etc/fstab has the correct line for /tmp, but the mount is not active yet."
-        fix_hint "systemctl reboot"
+        if [[ "${now%% *}" == tmpfs ]]; then
+          fix_hint "systemctl daemon-reload && mount -o remount /tmp (or: systemctl reboot)"
+          want_fix "Apply the options to /tmp (mount -o remount /tmp). If the remount fails, a reboot applies them" remount_tmp
+        else
+          fix_hint "systemctl reboot"
+        fi
       else
         warn "/etc/fstab has the correct line for /dev/shm, but the mount does not use it yet."
         fix_hint "systemctl daemon-reload && mount -o remount /dev/shm"
@@ -1241,7 +1403,7 @@ step_10() {
       fail "${mp} is not a tmpfs mount with nosuid, nodev and noexec (now: ${now:-no mount})."
       if [[ "$mp" == /tmp ]]; then
         fix_hint "Add to /etc/fstab: $(tmp_line); then: findmnt --verify && systemctl reboot"
-        want_fix "Write the line for /tmp in /etc/fstab (size=$(tmp_size)). A reboot applies it" fix_tmp
+        want_fix "Write the line for /tmp in /etc/fstab (size=$(tmp_size)). A remount (if /tmp is a tmpfs mount now) or a reboot applies it" fix_tmp
       else
         fix_hint "Add to /etc/fstab: ${SHM_LINE}; then: findmnt --verify && systemctl daemon-reload && mount -o remount /dev/shm"
         want_fix "Write the line for /dev/shm in /etc/fstab and apply it" fix_shm
@@ -1258,7 +1420,10 @@ jail_content() {
 }
 
 fix_fail2ban_install() {
-  if [[ "$OS_FAMILY" == rhel ]]; then
+  if is_fedora; then
+    # Fedora has fail2ban in its repositories. fail2ban-firewalld sets banaction = firewallcmd-rich-rules.
+    pkg_install fail2ban
+  elif [[ "$OS_FAMILY" == rhel ]]; then
     pkg_installed epel-release || pkg_install epel-release || return 1
     pkg_install fail2ban
   else
@@ -1284,8 +1449,13 @@ step_11() {
   else
     installed=0
     fail "fail2ban is not installed."
-    fix_hint "$(pick "dnf -y install epel-release && dnf -y install fail2ban" "apt-get -y install fail2ban")"
-    want_fix "Install fail2ban$(pick " (with the repository EPEL)" "")" fix_fail2ban_install
+    if is_fedora; then
+      fix_hint "dnf -y install fail2ban"
+      want_fix "Install fail2ban" fix_fail2ban_install
+    else
+      fix_hint "$(pick "dnf -y install epel-release && dnf -y install fail2ban" "apt-get -y install fail2ban")"
+      want_fix "Install fail2ban$(pick " (with the repository EPEL)" "")" fix_fail2ban_install
+    fi
   fi
   if [[ -f "$JAIL_LOCAL" && "$(cat "$JAIL_LOCAL")" == "$(jail_content)" ]]; then
     pass "${JAIL_LOCAL} has the settings of chapter 01."
@@ -1333,16 +1503,28 @@ detect_os
 detect_virt
 log "immediate.sh: mode $( ((APPLY)) && echo apply || echo report). OS: ${OS_NAME}. Steps: ${STEPS[*]}."
 run_steps
+APPLIED=0
 if ((APPLY)); then
-  log "Changes: ${N_DONE} done, ${N_ERROR} failed, ${N_NOT_DONE} not done (no confirmation)."
+  APPLIED=1
+  msg="Changes: ${N_DONE} done, ${N_ERROR} failed, ${N_NOT_DONE} not done (no confirmation)."
+  ((N_REBOOT == 0)) || msg+=" A reboot is necessary for ${N_REBOOT} of the done changes."
+  log "$msg"
   log "The report after the changes:"
   APPLY=0
   N_PASS=0; N_WARN=0; N_FAIL=0; N_INFO=0
   run_steps
 fi
 log "Result: ${N_PASS} PASS, ${N_WARN} WARN, ${N_FAIL} FAIL, ${N_INFO} INFO."
+rc=0
 if ((N_FAIL > 0)); then
   log "Read the section of chapter 01 for each line FAIL. Then run the script again."
-  exit 1
+  rc=1
 fi
-exit 0
+if ((APPLIED)) && ((N_ERROR > 0)); then
+  log "Changes that failed: ${N_ERROR}. Read the output of the changes above. Then run the script again."
+  rc=1
+fi
+if ((APPLIED)) && ((N_REBOOT > 0)); then
+  log "Changes that a reboot applies: ${N_REBOOT}. Reboot the server: systemctl reboot. The script does not reboot the server. Then run the script again."
+fi
+exit "$rc"

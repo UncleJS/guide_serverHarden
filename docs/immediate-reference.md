@@ -1,0 +1,701 @@
+# Reference of immediate.sh
+
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](../LICENSE) [![Language: ASD-STE100](https://img.shields.io/badge/Language-ASD--STE100-blue.svg)](https://www.asd-ste100.org/)
+
+This page is for the persons who run `server/immediate.sh`, read its report or change the script.
+For each step, it tells what the script examines, what the script changes with `--apply` and how the step is tested.
+[Chapter 01](../01-immediate-steps.md) is the procedure. This page is the reference.
+If chapter 01 and this page are different, the script does what this page tells.
+
+## Table of Contents
+
+- [Usage and output](#usage-and-output)
+- [Step 0: Before you start](#step-0-before-you-start)
+- [Step 1: Update all packages](#step-1-update-all-packages)
+- [Step 2: Root password, time and host name](#step-2-root-password-time-and-host-name)
+- [Step 3: Admin user with an SSH key](#step-3-admin-user-with-an-ssh-key)
+- [Step 4: SSH daemon](#step-4-ssh-daemon)
+- [Step 5: Unknown keys, users and agents](#step-5-unknown-keys-users-and-agents)
+- [Step 6: Firewall](#step-6-firewall)
+- [Step 7: Services that are not necessary](#step-7-services-that-are-not-necessary)
+- [Step 8: Automatic security updates](#step-8-automatic-security-updates)
+- [Step 9: SELinux or AppArmor](#step-9-selinux-or-apparmor)
+- [Step 10: Journal, swap, `/tmp` and `/dev/shm`](#step-10-journal-swap-tmp-and-devshm)
+- [Step 11: Optional: fail2ban](#step-11-optional-fail2ban)
+- [Step 12: Backups](#step-12-backups)
+- [How the tests run](#how-the-tests-run)
+- [Not tested](#not-tested)
+
+## Usage and output
+
+Run the script as `root` on the server:
+
+```bash
+sudo ./server/immediate.sh [--apply] [--admin-user <name>] [--ssh-port <port>] [--only <n,n,...>] [-h|--help]
+```
+
+The options:
+
+| Option | Function | Values that the script accepts |
+|--------|----------|-------------------------------|
+| `--apply` | Do the changes, with a confirmation before each change. | No value. |
+| `--admin-user <name>` | The admin user of step 3. Steps 3 and 4 use it. Without it, step 4 does not change the SSH server. | A name that agrees with `^[a-z_][a-z0-9_-]{0,31}$`. The name `root` is refused. |
+| `--ssh-port <port>` | SSH must use this port. Steps 4, 6 and 11 use it. | A number from 1 to 65535. |
+| `--only <n,n,...>` | Do only these steps. The script does them in the sequence of their numbers. | Numbers from 0 to 11, with commas. The number 12 is refused: step 12 is manual work. |
+| `-h`, `--help` | Show the help. | No value. |
+
+The script also accepts the form `--option=value`.
+The script examines `-h` and the usage before it examines the user, so these two operate without `root`.
+
+**Steps.** Without `--only`, the script does steps 0 to 10. At the end, it prints one `INFO` line for step 11 with the line `Fix: <script> --only 11`.
+Step 11 runs only with `--only`, for example `--only 11`.
+
+**OS.** The script reads `/etc/os-release`:
+
+| OS | What the script does |
+|----|----------------------|
+| AlmaLinux, Rocky Linux, RHEL, CentOS, Oracle Linux (or `ID_LIKE` with `rhel`) | The RHEL family. Versions 9 and 10 are tested. With a different version, the script prints a `NOTE` and continues. |
+| Fedora Linux 44 and 45 | The RHEL family, with some changes for Fedora. A version below 44 stops the script. A version above 45 gives a `NOTE`. |
+| Fedora Workstation | Fedora with `VARIANT_ID=workstation`, or with the file `/etc/systemd/system/display-manager.service`. The script does not disable the desktop services, and step 8 gives `WARN` in the place of `FAIL`. |
+| Ubuntu 24.04 and 26.04 | The Ubuntu family. With a different version, the script prints a `NOTE` and continues. |
+| Other OS | The script stops with exit code `1`. |
+
+The group for `sudo` is `wheel` on the RHEL family and `sudo` on Ubuntu.
+The unit of the SSH server is `sshd` on the RHEL family and `ssh` on Ubuntu.
+
+**Report mode.** This is the default. The script changes nothing.
+
+**Mode `--apply`.**
+
+1. The script examines a step. For each item that is not `PASS` and that has a fix, it keeps the change.
+2. Before each change, it asks: `Step <n>: <change>? [y/N]`. Only `y`, `Y` or `yes` starts the change. No answer (end of input) is `N`.
+3. The changes of a step run after the step, before the subsequent step. A change does not read the terminal, except `passwd`.
+4. The script adds `passwd` only if the input is a terminal. If not, it logs `'passwd ...' must have a terminal. Run it yourself.`
+5. Before the script replaces or extends a file, it keeps a copy: `<file>.<yyyy-MM-dd_HH-mm-ss>.bak` (the time is UTC).
+6. After each change, it logs `Step <n>: done.`, `Step <n>: done, a reboot is necessary: <text>` or `Step <n>: the change failed (exit code <n>).`
+7. After all steps, it logs `Changes: X done, Y failed, Z not done (no confirmation).` If a reboot is necessary for done changes, the line adds `A reboot is necessary for R of the done changes.`
+8. Then it logs `The report after the changes:` and does all steps again in report mode.
+
+The script never reboots the server. Some changes are done, but only a reboot applies them: the line for `/tmp` in `/etc/fstab` (if the remount is not possible), the kernel command line of SELinux, and the first boot of SELinux after `Disabled`. Such a change counts as done, not as failed. At the end, the script logs `Changes that a reboot applies: R. Reboot the server: systemctl reboot. ...`
+
+**Output.** Each result is one line on the standard output:
+
+```text
+PASS  step <n>: <text>
+WARN  step <n>: <text>
+FAIL  step <n>: <text>
+INFO  step <n>: <text>
+      Fix: <command or manual work>
+```
+
+| Result | What it tells |
+|--------|---------|
+| `PASS` | The item agrees with chapter 01. |
+| `WARN` | The item can be a risk. Read the text and decide. |
+| `FAIL` | The item does not agree with chapter 01. Correct it. |
+| `INFO` | A value or a manual task. The script does not count it as a problem. |
+
+A `Fix:` line follows the `WARN` items and the `FAIL` items, and some `INFO` items. Step 4 is different: the `FAIL` lines of the `sshd` values share one `Fix:` line after the group.
+The log lines start with the time: `<yyyy-MM-dd HH:mm:ss> UTC <text>`. The first log line is `immediate.sh: mode report|apply. OS: <name>. Steps: <list>.`
+The script writes the lines `ERROR:` and `NOTE:` on the standard error.
+
+Then the script logs `Result: N PASS, N WARN, N FAIL, N INFO.` If one item is `FAIL`, the script also logs `Read the section of chapter 01 for each line FAIL. Then run the script again.` With `--apply`, if one change or more failed, it logs `Changes that failed: Y. ...`. If a reboot is necessary, it logs `Changes that a reboot applies: R. ...`.
+
+**Exit codes.**
+
+| Code | What it tells |
+|------|---------|
+| `0` | No item is `FAIL`. With `--apply`: no item is `FAIL` in the report after the changes, and no change failed. |
+| `1` | One item or more is `FAIL`. With `--apply`: also if one change or more failed (`Y` in `Changes: X done, Y failed, ...` is more than `0`). Or the script stopped: you are not `root`, `/etc/os-release` cannot be read, the OS is not supported, or Fedora is below 44. |
+| `2` | The usage is not correct. |
+
+If a change is done but only a reboot applies it (`done, a reboot is necessary`), the exit code does not change.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 0: Before you start
+
+Chapter 01: [0. Before you start](../01-immediate-steps.md#0-before-you-start).
+
+**Checks.** The script examines these items:
+
+| Item | Command or file | Result |
+|------|-----------------|--------|
+| Type of virtualization | `systemd-detect-virt` and `systemd-detect-virt --container`. Without the command: the files `/run/.containerenv`, `/.dockerenv`, `/run/systemd/container`. | No value: `INFO`, find the type at the provider. `none`: `INFO` (bare metal). `openvz`, `lxc`, `lxc-libvirt`: `FAIL`, use a KVM VPS. A different container: `WARN`, run the script as `root` on the VPS. A VM type: `PASS`. |
+| systemd | The directory `/run/systemd/system` and the command `systemctl` | Both: `PASS`. Else `WARN`. |
+| Snapshot, console and cloud firewall | None | `INFO`: manual work at the provider. |
+| Values to record | `ip -brief address` (without `lo`) and the ports of `sshd -T` | `INFO` with the addresses and the SSH ports. |
+
+The step is the same on all OS.
+
+**Fixes with --apply.** The step has no fix. The snapshot, the console and the cloud firewall are manual work at the provider.
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on alma9, alma10, ubuntu2404, ubuntu2604, fedora44 and fedora45. In the container, the type is a container: the result is `WARN`. systemd does not operate: the result is `WARN`.
+- Not tested: the `PASS` of a full VM, the `FAIL` of OpenVZ and LXC, bare metal.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 1: Update all packages
+
+Chapter 01: [1. Update all packages](../01-immediate-steps.md#1-update-all-packages).
+
+**Checks.**
+
+| Item | Command or file | Result | OS |
+|------|-----------------|--------|----|
+| Updates | `timeout 900 dnf -q check-update` | Exit code 0: `PASS`. Exit code 100: `FAIL`, with the number of packages. Other code: `WARN`. | RHEL family, Fedora |
+| Package lists | `/var/lib/apt/lists/*_Packages*` | No list: `FAIL`. | Ubuntu |
+| Updates | `apt-get -s full-upgrade`: the number of `Inst` lines | 0: `PASS`. More: `FAIL`, with the number and the date (UTC) of the lists. The script uses the lists on the server. It does not run `apt-get update` in report mode. | Ubuntu |
+| Reboot after updates | `needs-restarting -r` (package `dnf-utils`) | Exit code 0: `PASS`. Exit code 1: `WARN`, reboot. Other code: `WARN`. No command: `INFO`. | RHEL family |
+| Reboot after updates | `dnf needs-restarting -r` (package `dnf5-plugins`) | The same as the line above. | Fedora |
+| Reboot after updates | `/var/run/reboot-required` | The file exists: `WARN`. Else `PASS`. | Ubuntu |
+
+**Fixes with --apply.**
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| Updates (RHEL family, Fedora) | `dnf -y upgrade` | Only if the result is `FAIL`. |
+| Updates (Ubuntu) | `apt-get update`, then `DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade` | Only if the result is `FAIL`. The options keep the configuration files that you changed. |
+| Command for the reboot test | `dnf install -y dnf-utils` (Fedora: `dnf5-plugins`) | Only if the command is not installed. |
+
+Manual work: the reboot. The `Fix:` line gives `systemctl reboot`. The script never reboots.
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on the six OS. The test image of Ubuntu has no package lists: the result is `FAIL`, and `/etc` does not change.
+- `--apply` on AlmaLinux 9 and 10 and Fedora 44 (systemd containers): `dnf upgrade` ran. A second run on AlmaLinux 9 and Fedora 44 made no changes.
+- Not tested: a reboot after the updates.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 2: Root password, time and host name
+
+Chapter 01: [2. Root password, time and host name](../01-immediate-steps.md#2-root-password-time-and-host-name).
+
+**Checks.**
+
+| Item | Command or file | Result | OS |
+|------|-----------------|--------|----|
+| Password of `root` | `getent shadow root` | Set: `INFO`. Locked (`!` or `*`): `WARN`. Empty: `FAIL`. Unknown: `WARN`. | All |
+| Time zone | `timedatectl show -p Timezone --value`. Without systemd: the link `/etc/localtime`. No link: `UTC`. | `UTC`, `Etc/UTC`, `UCT`, `Universal` or `Zulu`: `PASS`. Else `FAIL`. | All |
+| Time service | The units `chronyd`, `systemd-timesyncd`, `ntpd` | No unit is active: `FAIL`. More than one: `WARN`. One, and `NTPSynchronized=yes`: `PASS`. One, not synchronized: `WARN`. | RHEL family, Fedora |
+| Time service | The units `chrony`, `systemd-timesyncd`, `ntpsec` | The same as the line above. | Ubuntu |
+| Time service without systemd | None | `INFO`: the script cannot examine the units. | All |
+| Host name | `hostname` | Empty or `localhost...`: `WARN`. Else `PASS`. | All |
+| Host name in `/etc/hosts` | `getent hosts <name>` | Found: `PASS`. Else `WARN`. | All |
+
+**Fixes with --apply.**
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| Password of `root` | `passwd root` | Only if the input is a terminal. For `INFO` (set), `WARN` (locked) and `FAIL` (empty). |
+| Time zone | `timedatectl set-timezone UTC`. Without `timedatectl`: `ln -sf ../usr/share/zoneinfo/UTC /etc/localtime`. | Only if the result is `FAIL`. |
+| Time service (RHEL family, Fedora) | Install `chrony`, then `systemctl enable --now chronyd`. The unit must be active after 3 seconds. | Only if no unit is active. |
+| Time service (Ubuntu 24.04) | Install `systemd-timesyncd` if its unit does not exist. Then `timedatectl set-ntp true`. The unit must be active. | Only if no unit is active. |
+| Time service (Ubuntu 26.04) | Install `chrony`, then `systemctl enable --now chrony`. | Only if no unit is active. |
+| Host name in `/etc/hosts` | Add the line `127.0.1.1  <name>` at the end of `/etc/hosts`. | Only if `getent hosts` does not find the name. Before the change, the script keeps a `.bak` copy of `/etc/hosts`. |
+
+Manual work: the host name (`hostnamectl set-hostname <name>`). If more than one time service is active, disable all of them but one.
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on the six OS. Without systemd, the time service gives `INFO`.
+- `--apply` in systemd containers: the time service did not start on AlmaLinux 9 and 10, Ubuntu 26.04 and Fedora 44. A container cannot set the clock (for example, `chronyd` has `ConditionCapability=CAP_SYS_TIME`). The script reports these changes as failed.
+- `--apply --only 2` on AlmaLinux 9 and Ubuntu 24.04: the time service failed. The script gave `Changes that failed: 1` and exit code 1. On Ubuntu 24.04, the script added the line to `/etc/hosts` and kept the copy `/etc/hosts.<yyyy-MM-dd_HH-mm-ss>.bak`.
+- Not tested: `passwd` on a terminal, a time service that synchronizes, a change of the time zone on a server.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 3: Admin user with an SSH key
+
+Chapter 01: [3. Admin user with an SSH key](../01-immediate-steps.md#3-admin-user-with-an-ssh-key).
+
+**Checks.**
+
+| Item | Command or file | Result |
+|------|-----------------|--------|
+| `sudo` | The command `sudo` | Installed: `PASS`. Else `FAIL`. |
+| Admin user given | `--admin-user` | No option: `WARN` with the members of the group `wheel` or `sudo`. The step stops here. |
+| User exists | `id <user>` | No user: `FAIL`. The step stops here. |
+| Group | The groups of the user | In `wheel` (RHEL family, Fedora) or `sudo` (Ubuntu): `PASS`. Else `FAIL`. |
+| Password | `getent shadow <user>` | Set: `PASS`. Else `FAIL`. `sudo` asks for this password. |
+| SSH key | `~<user>/.ssh/authorized_keys`: a line that is not a comment | A key: `PASS`. Else `FAIL`. |
+| Owner and mode | `~<user>/.ssh` and `authorized_keys` | Owner `<user>`, mode `700` and `600`: `PASS`. Else `WARN`. Only if `~/.ssh` exists. |
+| Login test | None | `INFO`: log in with the key and run `sudo -v`. |
+
+The step is the same on all OS, but the group is different.
+
+**Fixes with --apply.**
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| `sudo` | Install the package `sudo` | Only if it is not installed. |
+| User | `useradd -m -s /bin/bash -G <group> <user>`, then `passwd <user>` | Only if the user does not exist. `passwd` runs only on a terminal. |
+| Group | `usermod -aG <group> <user>` | Only if the user is not in the group. |
+| Password | `passwd <user>` | Only on a terminal. |
+| Owner and mode | `chown <user>:<primary group>` and `chmod 0700` on `~/.ssh`; `chmod 0600` on `authorized_keys`; `restorecon -R ~/.ssh` if the command exists | Only if the result is `WARN`. The `chown` is not recursive. The `Fix:` line gives the same commands. |
+
+Manual work: the SSH key. Copy it from your computer with `ssh-copy-id`. Then test the login and `sudo -v`.
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode without `--admin-user`: the result is `WARN`.
+- `--apply` on AlmaLinux 9: the modes of `.ssh` were set.
+- `--apply --only 3` on AlmaLinux 9 and Ubuntu 24.04, with a `chown` that fails: the result was `WARN`, and the script gave `Changes that failed: 1` and exit code 1.
+- Fedora 44, `--apply`: the admin user was in `wheel`, with a password and an ed25519 key.
+- Not tested: a real SSH login with the key, `passwd` on a terminal.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 4: SSH daemon
+
+Chapter 01: [4. SSH daemon](../01-immediate-steps.md#4-ssh-daemon) and [Optional: a different SSH port](../01-immediate-steps.md#optional-a-different-ssh-port).
+
+The script writes its values in `/etc/ssh/sshd_config.d/01-hardening.conf`.
+
+**Checks.**
+
+| Item | Command or file | Result | OS |
+|------|-----------------|--------|----|
+| SSH server installed | The command `sshd` | Not installed: `INFO`. The step stops. The script does not install an SSH server. | All |
+| SSH server active | The units `sshd` and `sshd.socket` | Not active: `INFO`. The script examines the configuration. It does not start `sshd`. | RHEL family, Fedora, with systemd |
+| `Include` line | `/etc/ssh/sshd_config` has `Include /etc/ssh/sshd_config.d/*.conf` | Found: `PASS`. Else `FAIL` (manual work). Without the line, `01-hardening.conf` has no effect, and `--apply` does not write it. | All |
+| `/run/sshd` | The directory | Does not exist: `WARN`. `sshd -T` stops without it. | Ubuntu |
+| `PermitRootLogin` | `sshd -T` | `no`: `PASS`. Else `FAIL`. | All |
+| `PasswordAuthentication` | `sshd -T` | `no`: `PASS`. Else `FAIL`. | All |
+| `KbdInteractiveAuthentication` | `sshd -T` | `no`: `PASS`. Else `FAIL`. | All |
+| `MaxAuthTries` | `sshd -T` | 4 or less: `PASS`. Else `FAIL`. | All |
+| `AllowUsers` | `sshd -T` | With `--admin-user`: the user is in the list, `PASS`, else `FAIL`. Without it: `PASS` if a user of the list has a key and is in the group for `sudo`, else `FAIL`. | All |
+| Port | `sshd -T` | Only with `--ssh-port`: `sshd` uses the port, `PASS`, else `FAIL`. | All |
+| Files before the drop-in | `/etc/ssh/sshd_config.d/*.conf` that sort before `01-hardening.conf` | Only if a value is `FAIL` and the drop-in exists: `WARN` with the names. `sshd` uses the first value that it reads. | All |
+| `sshd -T` error | `sshd -T` | An error: `FAIL`. | All |
+| Port number | `--ssh-port` | Only for a port that is not 22. 1024 or more: `WARN`. | All |
+| SELinux label of the port | `semanage port -l` (`ssh_port_t`) | Only for a port that is not 22, and if SELinux is on: label `PASS`, else `FAIL`. | RHEL family, Fedora |
+| Mode of the drop-in | `01-hardening.conf` | `600`: `PASS`. Else `WARN`. Only if the file exists. | All |
+| cloud-init | `/etc/cloud/cloud.cfg.d/99-hardening.cfg` has the lines `ssh_pwauth: false` and `disable_root: true` | Both: `PASS`. Else `FAIL`. Only if `/etc/cloud/cloud.cfg.d` exists. | All |
+
+A Fedora Workstation has no active `sshd`. The step gives `INFO`, and the script does not start `sshd`.
+
+**Fixes with --apply.** The script does the changes in this sequence:
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| `/run/sshd` | `mkdir -p /run/sshd` | Ubuntu, if it does not exist. |
+| Mode of the drop-in | `chmod 0600 /etc/ssh/sshd_config.d/01-hardening.conf` | If the mode is not `600`. |
+| cloud-init | Write `/etc/cloud/cloud.cfg.d/99-hardening.cfg`, mode `0644`, with `ssh_pwauth: false` and `disable_root: true` | If the result is `FAIL`. |
+| SELinux label | Install `policycoreutils-python-utils`. Then `semanage port -a -t ssh_port_t -p tcp <port>`, or `-m` if the port has a different label. | A port that is not 22, SELinux on, and no label. One `sshd` item or more is `FAIL`, and no refusal applies. |
+| Firewall | Open the port (the change of step 6) | A port that is not 22, the firewall is active, and it does not permit the port. One `sshd` item or more is `FAIL`, and no refusal applies. |
+| Drop-in | Write `01-hardening.conf` (see below), then `sshd -t`, then load the configuration. | One `sshd` item or more is `FAIL`, and no refusal applies. |
+
+The script writes these lines in `01-hardening.conf`, mode `0600`:
+
+```text
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+MaxAuthTries 4
+AllowUsers <admin user> <the users of AllowUsers in the file now>
+Port <port>
+```
+
+- `Port` comes from `--ssh-port`, if it is not 22. Without `--ssh-port`, the script keeps the `Port` lines of the file. With `--ssh-port 22`, it removes them.
+- Before the write, the script keeps a `.bak` copy. If `sshd -t` finds an error, it puts back the copy (or removes the new file). The change fails.
+- To load the configuration: on Ubuntu, if the port changed and `ssh.socket` is enabled, the script runs `systemctl daemon-reload` and `systemctl restart ssh.socket`. Else, if the unit `sshd` or `ssh` is active, it runs `systemctl reload`. If no unit is active, it logs the start command. It does not start the unit.
+
+**Refusals.** The script does not change `sshd`, the SELinux label or the firewall port if one of these conditions applies. It logs `Step 4: the script does not change the SSH server. <reason>`.
+
+- `/etc/ssh/sshd_config` has no `Include /etc/ssh/sshd_config.d/*.conf` line. Without it, `01-hardening.conf` has no effect. The script does not add the line: the line can activate other files in `sshd_config.d`, and these files can change the values. `sshd -t` examines only the syntax. It does not show that a login with the key operates.
+- `--admin-user` is not given.
+- The admin user does not exist.
+- The admin user has no SSH key.
+- The admin user is not in the group `wheel` or `sudo`.
+- The admin user has no password.
+
+The changes for `/run/sshd`, the mode and cloud-init occur also after a refusal.
+
+Manual work: the `Include` line, and the files that sort before `01-hardening.conf`. For the `Include` line: examine the files in `/etc/ssh/sshd_config.d/`, add the line at the top of `/etc/ssh/sshd_config`, run `sshd -t`, then run the script again.
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on the six OS (the image has `openssh-server` and host keys from `ssh-keygen -A`).
+- AlmaLinux 9, `--apply`: the drop-in was written, `sshd -t` and the reload passed. All items of step 4 were `PASS` in the report after the changes.
+- AlmaLinux 10, with an admin user without a key: the script refused the change.
+- Ubuntu 24.04, `--ssh-port 2222`: the script made `/run/sshd` and wrote `Port 2222`. It restarted `ssh.socket`, and `sshd` listened on `0.0.0.0:2222` and `[::]:2222`.
+- Fedora 44: after the change, `sshd -T` gave `permitrootlogin no`, `passwordauthentication no`, `maxauthtries 4`, `allowusers gshadmin`. A file `01-permitrootlogin.conf` with `yes` did not win.
+- Fedora Workstation (simulated: `VARIANT_ID=workstation`, `sshd` disabled): `sshd` stayed disabled.
+- AlmaLinux 9 and Ubuntu 24.04, `Include` line removed, `--apply --only 4 --admin-user admin` (the user has a key, a password and the group): the script refused the change and did not write `01-hardening.conf`. On Ubuntu 24.04, the change for `/run/sshd` occurred. Exit code 1 (the `Include` item stays `FAIL`).
+- The same test with the `Include` line: the script wrote `01-hardening.conf`. All items of step 4 were `PASS`, exit code 0.
+- Not tested: a real SSH login with the key, `semanage` for a port, a different port on the RHEL family with SELinux on, the cloud-init file on a real cloud server.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 5: Unknown keys, users and agents
+
+Chapter 01: [5. Unknown keys, users and agents](../01-immediate-steps.md#5-unknown-keys-users-and-agents).
+
+**Checks.**
+
+| Item | Command or file | Result |
+|------|-----------------|--------|
+| Keys of `root` | `/root/.ssh/authorized_keys` | One key or more: `WARN`. |
+| Other users with UID 0 | `/etc/passwd` | A user that is not `root`: `FAIL`. |
+| Users with a login shell | `/etc/passwd`: UID 1000 or more, not 65534, not the admin user, a shell that is not `nologin`, `false` or empty | Each user: `WARN` (`Fix: userdel -r <user>`). |
+| Keys of the users | `~/.ssh/authorized_keys` of each user | `INFO` with the number of keys. |
+| `NOPASSWD` | `/etc/sudoers` and `/etc/sudoers.d/*`, lines that are not comments | Found: `WARN`. Else `PASS`. |
+| Services | `systemctl list-units --type=service --state=running` | `INFO` with the number. Without systemd: `INFO`. |
+
+The step is the same on all OS.
+
+**Fixes with --apply.** The step is report only. The script removes no key, user or agent. You decide what to remove.
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on the six OS.
+- Not tested: a server of a provider with its agents and keys.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 6: Firewall
+
+Chapter 01: [6. Firewall](../01-immediate-steps.md#6-firewall).
+
+The firewall is `firewalld` on the RHEL family and Fedora, and `ufw` on Ubuntu.
+The SSH ports are the ports of `sshd -T` and the port of `--ssh-port`.
+
+**Checks.**
+
+| Item | Command or file | Result | OS |
+|------|-----------------|--------|----|
+| Package | `firewall-cmd` | Not installed: `FAIL`. | RHEL family, Fedora |
+| Package | `ufw` | Not installed: `FAIL`. | Ubuntu |
+| IPv6 | `/etc/default/ufw` has `IPV6=yes` | Found: `PASS`. Else `FAIL`. | Ubuntu |
+| Defaults | `DEFAULT_INPUT_POLICY` and `DEFAULT_OUTPUT_POLICY` in `/etc/default/ufw` | `DROP` or `REJECT`, and `ACCEPT`: `PASS`. Else `FAIL`. | Ubuntu |
+| No SSH server | None | No `sshd` and no `--ssh-port`: `INFO`. | All |
+| SSH ports | The permanent rules of the default zone (`firewall-offline-cmd` if `firewalld` does not operate). Port 22 is the service `ssh`. | Each port: permitted, `PASS`, else `FAIL`. | RHEL family, Fedora |
+| SSH ports | `ufw show added`: `allow` or `limit` with the port, or `OpenSSH` for port 22 | Each port: permitted, `PASS`, else `FAIL`. | Ubuntu |
+| Firewall active | `firewall-cmd --state` or `ufw status` | Active: `PASS`. Else `FAIL`. | All |
+| Port ranges | The ports of the default zone | A range: `WARN`. | RHEL family, Fedora |
+| `cockpit` | The services of the default zone | In the zone: `WARN`. Else `PASS`. | RHEL family, Fedora |
+| `dhcpv6-client` | The services of the default zone | In the zone: `INFO`. | RHEL family, Fedora |
+| `mdns` | The services of the default zone | In the zone: `INFO`. | RHEL family, Fedora |
+
+On Fedora Workstation, the default zone is `FedoraWorkstation`. It opens the ports `1025-65535`, so the result is `WARN`.
+
+**Fixes with --apply.**
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| Package | Install `firewalld` or `ufw` | Not installed. |
+| IPv6 | `sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw` | Ubuntu, `FAIL`. |
+| Defaults | `ufw default deny incoming && ufw default allow outgoing` | Ubuntu, `FAIL`. |
+| SSH port (RHEL family, Fedora) | `firewalld` active: `firewall-cmd --permanent --add-service=ssh` (port 22) or `--add-port=<port>/tcp`, then `firewall-cmd --reload`. Not active: `firewall-offline-cmd` with the same option. | Each port that is `FAIL`. |
+| SSH port (Ubuntu) | `ufw allow OpenSSH` (port 22, if the app profile exists), else `ufw allow <port>/tcp` | Each port that is `FAIL`. |
+| Start the firewall | `systemctl enable --now firewalld`, or `ufw --force enable` | The script refuses if an SSH port is not permitted. |
+| Zone `FedoraWorkstation` | Add the SSH rules to the zone `public`, `firewall-cmd --reload`, then `firewall-cmd --set-default-zone=public` | Fedora, if the default zone is `FedoraWorkstation` and it has a port range. |
+| `cockpit` | Remove the service `cockpit` from the default zone | In the zone. If `firewalld` was not installed, the script also adds this change. |
+
+Manual work: port ranges in a zone that is not `FedoraWorkstation`, `dhcpv6-client`, `mdns`. Also the cloud firewall of the provider (step 0).
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on the six OS.
+- AlmaLinux 9 and 10, `--apply`: the script installed `firewalld`, added the SSH rule and removed `cockpit`. `firewalld` did not start in the container. The script reports this change as failed.
+- Ubuntu 24.04, `--ssh-port 2222`: the script installed `ufw`, set the defaults, and permitted `2222` and `22`. `ufw enable` failed in the container.
+- Fedora 44: the script set the default zone `public`, with SSH.
+- Not tested: a firewall that operates on a server, a lockout test from a second computer.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 7: Services that are not necessary
+
+Chapter 01: [7. Services that are not necessary](../01-immediate-steps.md#7-services-that-are-not-necessary).
+
+**Checks.**
+
+| Item | Command or file | Result |
+|------|-----------------|--------|
+| `cockpit` | `cockpit.socket` | Enabled, enabled-runtime or active: `WARN`. |
+| `rpcbind` | `rpcbind.socket`, `rpcbind.service` | Enabled or active: `WARN`. Do not disable it for NFS version 3. |
+| `avahi-daemon` | `avahi-daemon.socket`, `avahi-daemon.service` | Enabled or active: `WARN`. On a Fedora desktop: `INFO`. |
+| `cups` | `cups.socket`, `cups.path`, `cups.service` | Enabled or active: `WARN`. On a Fedora desktop: `INFO`. |
+| No unit | The four groups above | No unit is enabled or active: `PASS`. |
+| Without systemd | None | `INFO`: the script cannot examine the units. |
+| Mail server | `ss -Htuln`: TCP port 25 on an address that is not loopback | Found: `WARN`. Else `PASS`. |
+| Other open sockets | `ss -Htuln`, without loopback and the SSH ports | Found: `INFO` (`Fix: ss -tulpn`). |
+| `ss` | The command | Not installed: `INFO`. The step stops. |
+
+**Fixes with --apply.**
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| Units | `systemctl disable --now <units>` | Each group that is `WARN`. Not on a Fedora desktop for `avahi-daemon` and `cups`. |
+| Mail server | `systemctl disable --now postfix` | Only if `postfix` is active. |
+
+Manual work: a mail server that is not `postfix`, and each other open socket.
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on the six OS. Without systemd, the units give `INFO`.
+- Fedora Workstation (simulated, `avahi-daemon` and `cups` on): the units stayed on, with `INFO`.
+- Not tested: the `postfix` change, an MTA that is not `postfix`.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 8: Automatic security updates
+
+Chapter 01: [8. Automatic security updates](../01-immediate-steps.md#8-automatic-security-updates).
+
+**Checks (RHEL family and Fedora).**
+
+| Item | Command or file | Result |
+|------|-----------------|--------|
+| Desktop | `is_desktop` | Fedora desktop: `INFO` about GNOME Software. The other lines of this table give `WARN` in the place of `FAIL`. |
+| Package | `dnf-automatic` (RHEL family), `dnf5-plugin-automatic` (Fedora) | Installed: `PASS`. Else `FAIL`. |
+| Configuration | `/etc/dnf/automatic.conf` has `upgrade_type = security` and `apply_updates = yes` | Both: `PASS`. Else `FAIL`. |
+| Timer | `dnf-automatic.timer` (RHEL family), `dnf5-automatic.timer` (Fedora) | Enabled and active: `PASS`. Else `FAIL`. |
+| Other timers | `dnf-automatic-install.timer`, `dnf-automatic-download.timer`, `dnf-automatic-notifyonly.timer` | Enabled: `WARN`. |
+| Without systemd | None | `INFO` for the timers. |
+
+**Checks (Ubuntu).**
+
+| Item | Command or file | Result |
+|------|-----------------|--------|
+| Package | `unattended-upgrades` | Installed: `PASS`. Else `FAIL`. |
+| Configuration | `apt-config dump`: `APT::Periodic::Update-Package-Lists` and `APT::Periodic::Unattended-Upgrade` | Both `1`: `PASS`. Else `FAIL`. |
+| Timers | `apt-daily.timer`, `apt-daily-upgrade.timer` | Enabled: `PASS`. Else `FAIL`. |
+
+**Fixes with --apply.**
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| Package | Install the package of the OS | Not installed. |
+| Configuration (RHEL family, Fedora) | Fedora: if `/etc/dnf/automatic.conf` does not exist, `install -m 0644 /usr/share/dnf5/dnf5-plugins/automatic.conf /etc/dnf/automatic.conf`. Then a `.bak` copy, and `sed` sets `upgrade_type = security` and `apply_updates = yes`. | `FAIL`. The change fails if the file has no such lines. |
+| Timer | `systemctl enable --now <timer>`. The timer must be active after 3 seconds. | `FAIL`. |
+| Other timers | `systemctl disable --now <timers>` | `WARN`. |
+| Configuration (Ubuntu) | Write `/etc/apt/apt.conf.d/20auto-upgrades`, mode `0644`: `APT::Periodic::Update-Package-Lists "1";` and `APT::Periodic::Unattended-Upgrade "1";` | `FAIL`. |
+| Timers (Ubuntu) | `systemctl enable --now apt-daily.timer apt-daily-upgrade.timer` | `FAIL`. |
+
+Manual work: the automatic updates of GNOME Software on a Fedora desktop.
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on the six OS.
+- AlmaLinux 9 and 10, `--apply`: the script wrote the configuration and started `dnf-automatic.timer`.
+- Fedora 44, `--apply`: the script installed `dnf5-plugin-automatic`, copied the configuration from `/usr/share/dnf5/dnf5-plugins/automatic.conf` and started `dnf5-automatic.timer`.
+- Ubuntu 24.04 and 26.04, `--apply`: the script installed and configured `unattended-upgrades`.
+- Fedora Workstation (simulated): the step gave `WARN` in the place of `FAIL`.
+- Not tested: an automatic update that occurs on a server, the GNOME Software settings.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 9: SELinux or AppArmor
+
+Chapter 01: [9. SELinux or AppArmor](../01-immediate-steps.md#9-selinux-or-apparmor).
+
+**Checks.** In a container, the step gives `INFO` and the script does not examine SELinux or AppArmor. They are functions of the host kernel.
+
+| Item | Command or file | Result | OS |
+|------|-----------------|--------|----|
+| `getenforce` | The command | Not installed: `FAIL`. The step stops. | RHEL family, Fedora |
+| Mode now | `getenforce` | `Enforcing`: `PASS`. `Permissive`: `FAIL`. `Disabled`: `FAIL`, and the step stops. | RHEL family, Fedora |
+| Mode at boot | `SELINUX=` in `/etc/selinux/config` | `enforcing`: `PASS`. Else `FAIL` (only if the mode now is `Enforcing`). | RHEL family, Fedora |
+| Kernel arguments | `/proc/cmdline` has `selinux=` or `enforcing=` | Found: `FAIL`. Else `PASS`. | RHEL family, Fedora |
+| AppArmor | `aa-enabled` | `Yes`: `PASS`. Else `FAIL`. | Ubuntu |
+| Unit | `apparmor` | Active: `PASS`. Else `FAIL`. Only with systemd. | Ubuntu |
+
+**Fixes with --apply.**
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| `getenforce` | Install `policycoreutils` | Not installed. |
+| `Permissive` | `setenforce 1`, a `.bak` copy of `/etc/selinux/config`, then `sed` sets `SELINUX=enforcing` | The mode is `Permissive`. Examine the refused actions first: `journalctl -b \| grep -i 'avc:.*denied'`. |
+| `Disabled` | Install `selinux-policy-targeted`, `policycoreutils` and `grubby`. A `.bak` copy, `SELINUX=permissive`, `grubby` removes `selinux` and `enforcing`, `touch /.autorelabel`. The script logs `done, a reboot is necessary`. | The mode is `Disabled`. Make a snapshot first. |
+| Mode at boot | A `.bak` copy, then `sed` sets `SELINUX=enforcing` | `FAIL`. |
+| Kernel arguments | `grubby --update-kernel ALL --remove-args selinux` and `--remove-args enforcing`. The script logs `done, a reboot is necessary`. | `FAIL`. |
+| AppArmor | Install `apparmor`, then `systemctl enable --now apparmor` | `FAIL`, no `apparmor=0` in `/proc/cmdline`, and systemd operates. |
+| Unit `apparmor` | `systemctl enable --now apparmor` | `aa-enabled` gives `Yes`, the unit is not active, and systemd operates. |
+
+Manual work:
+
+- The reboot after the change from `Disabled` and after the change of the kernel arguments. After the relabel, the mode is `Permissive`. Run the script again to set `enforcing`.
+- `apparmor=0` on the kernel command line. The `Fix:` line tells you to remove it from `GRUB_CMDLINE_LINUX` and `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub` and in the files in `/etc/default/grub.d/`. Then run `update-grub` and reboot.
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on the six OS. In a container, the result is `INFO`.
+- Not tested: `setenforce`, the change from `Disabled` and the relabel, `grubby`, AppArmor and the change of the unit `apparmor`. A container has no kernel of its own, and the step stops in a container.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 10: Journal, swap, `/tmp` and `/dev/shm`
+
+Chapter 01: [10. Journal, swap, /tmp and /dev/shm](../01-immediate-steps.md#10-journal-swap-tmp-and-devshm).
+
+**Checks.**
+
+| Item | Command or file | Result |
+|------|-----------------|--------|
+| Journal | `/etc/systemd/journald.conf.d/10-hardening.conf` has the line `Storage=persistent`, and `/var/log/journal` exists | Both: `PASS`. Else `FAIL`. |
+| Swap | `swapon --show` | In a container: `INFO`. Swap: `PASS`. No swap and less than 4 GB (3906250 KiB) of memory: `FAIL`. No swap and 4 GB or more: `WARN`. |
+| `/tmp` | `findmnt /tmp` and `/etc/fstab` | The mount is `tmpfs` with `nosuid`, `nodev` and `noexec`: `PASS`. Else, `/etc/fstab` has a correct line: `WARN`. Else `FAIL`. |
+| `/dev/shm` | `findmnt /dev/shm` and `/etc/fstab` | The same as `/tmp`. |
+
+The step is the same on all OS. On Ubuntu 26.04 and Fedora, `/tmp` is often a `tmpfs` mount of `tmp.mount`, without `noexec`.
+
+**Fixes with --apply.**
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| Journal | `mkdir -p /var/log/journal`. Write `10-hardening.conf`, mode `0644`: `[Journal]`, `Storage=persistent`, `SystemMaxUse=500M`, `Compress=yes`. Then `systemctl restart systemd-journald`. | `FAIL`. |
+| Swap | `install -m 0600` an empty `/swapfile`, `dd` 2048 MiB, `mkswap`, `swapon`. Add `/swapfile  none  swap  sw  0  0` to `/etc/fstab` (with a `.bak` copy), if the line is not there. | `FAIL` or `WARN`. The script refuses if `/swapfile` exists, if `/` is not `ext4` or `xfs`, or if `/` has 3 GiB of free space or less. |
+| `/tmp`, `FAIL` | Write in `/etc/fstab`: `tmpfs  /tmp  tmpfs  rw,nosuid,nodev,noexec,relatime,mode=1777,size=<size>  0  0`. The size is `512M` with less than 2 GB (1953125 KiB) of memory, else `2G`. Then `systemctl daemon-reload`. If `/tmp` is a `tmpfs` mount now: `mount -o remount /tmp`. | `FAIL`. If `/tmp` is not a `tmpfs` mount, or the remount fails, the script logs `done, a reboot is necessary`. This is not a failed change, and the exit code does not change. |
+| `/tmp`, `WARN` | `systemctl daemon-reload`, then `mount -o remount /tmp` | `WARN`, and `/tmp` is a `tmpfs` mount now. Else the `Fix:` line is `systemctl reboot`, and the script makes no change. If the remount fails, the script logs `done, a reboot is necessary`. This is not a failed change. |
+| `/dev/shm`, `FAIL` | Write in `/etc/fstab`: `tmpfs  /dev/shm  tmpfs  rw,nosuid,nodev,noexec,relatime  0  0`. Then `systemctl daemon-reload` and `mount -o remount /dev/shm`. | `FAIL`. |
+| `/dev/shm`, `WARN` | `mount -o remount /dev/shm` | `WARN`. |
+
+For each change of `/etc/fstab`, the script keeps a `.bak` copy. It removes the lines for the mount point that are not comments and adds the new line. It sets the mode `0644` and runs `restorecon` if the command exists. If `findmnt --verify` finds an error, the script puts back the old file.
+
+Manual work: the reboot for `/tmp`, and swap on a file system that is not `ext4` or `xfs` (for example `btrfs` on Fedora Workstation).
+
+**Tests.**
+
+- `test-content.sh` runs the step in report mode on the six OS. In a container, swap gives `INFO`, and `/dev/shm` is a `tmpfs` mount with the three options (`PASS`).
+- AlmaLinux 9 and 10, Ubuntu 24.04 and 26.04, Fedora 44, `--apply`: the script wrote the journal file and the line for `/tmp` in `/etc/fstab`, with a `.bak` copy.
+- Fedora 44: `mount -o remount /tmp` stopped with "permission denied" in the container.
+- AlmaLinux 9 and Ubuntu 24.04, `--apply --only 10`: the script wrote the line for `/tmp` in `/etc/fstab`. The remount failed with "permission denied". The script logged `done, a reboot is necessary`, `0 failed`, and exit code 0. A second run (`WARN`) gave the same result.
+- Not tested: a real swap file, a remount of `/tmp` that operates, the remount of `/dev/shm`, a reboot with the new `/etc/fstab`.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 11: Optional: fail2ban
+
+Chapter 01: [11. Optional: fail2ban](../01-immediate-steps.md#11-optional-fail2ban).
+
+The script does this step only with `--only`, for example `--only 11`.
+
+**Checks.**
+
+| Item | Command or file | Result | OS |
+|------|-----------------|--------|----|
+| Package | `fail2ban-client` | Installed: `PASS`. Else `FAIL`. | All |
+| Jail | `/etc/fail2ban/jail.local` | Equal to the content below: `PASS`. A different file: `WARN`. No file: `FAIL`. | All |
+| Firewall | `firewall-cmd --state` | Not active: `WARN`. fail2ban blocks addresses with rules in `firewalld`. Do step 6 first. | RHEL family, Fedora |
+| Service | The unit `fail2ban` and `fail2ban-client status sshd` | Active with the jail `sshd`: `PASS`. Else `FAIL`. Without systemd: `INFO`. | All |
+
+The content of `/etc/fail2ban/jail.local`:
+
+```ini
+[DEFAULT]
+bantime = 1h
+findtime = 10m
+maxretry = 5
+
+[sshd]
+enabled = true
+backend = systemd
+```
+
+With `--ssh-port` and a port that is not 22, the script adds `port = <port>` under `[sshd]`.
+
+**Fixes with --apply.**
+
+| Item | Change | Conditions |
+|------|--------|------------|
+| Package (Fedora) | Install `fail2ban` | Not installed. |
+| Package (RHEL family) | Install `epel-release`, then `fail2ban` | Not installed. |
+| Package (Ubuntu) | Install `fail2ban`, `nftables` and `python3-systemd` | Not installed. |
+| Jail | Write `jail.local`, mode `0644`, with a `.bak` copy of the old file | `FAIL` or `WARN`. |
+| Service | `fail2ban-client -t`, `systemctl enable fail2ban`, `systemctl restart fail2ban`. The unit must be active after 3 seconds. | `FAIL`. |
+
+**Tests.**
+
+- `test-content.sh` does not run step 11 (the test has no `--only`).
+- `--only 11 --apply` on AlmaLinux 9 (EPEL and fail2ban) and Ubuntu 24.04 (`jail.local` with `port = 2222`): the script installed fail2ban, wrote `jail.local` and started the service. `fail2ban-client status sshd` operated.
+- Fedora 44: fail2ban 1.1.0 from the Fedora repositories, with `firewallcmd-rich-rules`. `banip` and `unbanip` operated.
+- Not tested: a ban after real failed logins on a server.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Step 12: Backups
+
+The script does not examine backups. It has no step 12. `--only 12` is a usage error (exit code `2`).
+
+Do the manual work of [12. Backups](../01-immediate-steps.md#12-backups) in chapter 01. For the backups of the Podman stack, refer to [chapter 04, backups](../04-podman-stack.md#7-backups).
+
+[↑ Back to TOC](#table-of-contents)
+
+## How the tests run
+
+Run the tests on a development computer with rootless Podman. Do not run them on a VPS.
+
+```bash
+./tests/test-content.sh [--keep] [<os> ...]
+```
+
+The names of the OS are `alma9`, `alma10`, `ubuntu2404`, `ubuntu2604`, `fedora44` and `fedora45`. Without a name, the script tests all six.
+
+**The image.** `tests/Containerfile` builds one image for each OS:
+
+- The base image is pinned: `almalinux:9.8`, `almalinux:10.2`, `ubuntu:24.04`, `ubuntu:26.04`, `fedora:44`, `fedora:45`.
+- The image of the RHEL family and Fedora has `openssh-server`, `sudo`, `iproute`, `procps-ng`, `findutils` and `diffutils` (from `dnf`).
+- The image of Ubuntu has `openssh-server`, `sudo`, `iproute2` and `procps` (`--no-install-recommends`). The build removes the package lists.
+- `ssh-keygen -A` makes the host keys.
+- `COPY . /guide` puts the repo in the image. There is no bind mount.
+
+The image and the container have the label `io.unclejs.repo=guide_serverharden`. At the end, the script removes them (not with `--keep`).
+
+**The test of immediate.sh.** `podman run` starts `tests/in-container.sh`, not systemd. In report mode, systemd does not operate. `tests/in-container.sh` does these actions:
+
+1. It stops if it is not in a container or not `root`.
+2. It records `/etc`: the mode, the owner and the SHA-256 of each file.
+3. It runs `bash server/immediate.sh </dev/null`, without options, with a time limit of 3600 seconds.
+4. The test is `PASS` if all these conditions are true:
+   - The exit code is `0` or `1`.
+   - The output has one line or more in the format `PASS|WARN|FAIL|INFO  step <n>: <text>`.
+   - The output has no bash error (`line <n>:`, `unbound variable`, `syntax error`, `command not found`).
+   - The time limit did not stop the script.
+   - `server/immediate.sh` is executable.
+   - `/etc` did not change.
+
+Then the container does the tests of `scan.sh` and `remediate.sh`. They are not part of this page.
+
+**The tests with --apply.** `test-content.sh` does not run `--apply`. The `--apply` results on this page come from manual tests in rootless containers that start systemd. The answers were `y`.
+
+**The limits of a container.**
+
+- The container has no kernel of its own. SELinux, AppArmor and swap give `INFO`.
+- The container cannot set the clock. The time service does not start.
+- `firewalld` and `ufw enable` do not operate.
+- A remount of `/tmp` can fail with "permission denied". The script then logs `done, a reboot is necessary`.
+- Step 0 gives `WARN`: the type is a container.
+
+[↑ Back to TOC](#table-of-contents)
+
+## Not tested
+
+These items are not tested on any OS:
+
+- Rocky Linux and RHEL.
+- A real VPS, a VM or bare metal.
+- A reboot.
+- SELinux: `setenforce`, the change from `Disabled` and the relabel, `grubby`, `semanage` for an SSH port.
+- AppArmor, and the change of the unit `apparmor`.
+- A real swap file.
+- A remount of `/tmp` that operates.
+- A firewall that operates, and a lockout test.
+- A time service that synchronizes.
+- A real SSH login with the key.
+- `passwd` on a terminal.
+- The remount of `/dev/shm`.
+- The change of `postfix`, and a mail server that is not `postfix`.
+- cloud-init on a real cloud server of Ubuntu.
+- A real desktop session of Fedora Workstation.
+- `--apply` on Fedora 45.
+
+[↑ Back to TOC](#table-of-contents)
+
+---
+
+© 2026 UncleJS — Licensed under [AGPL-3.0-or-later](https://www.gnu.org/licenses/agpl-3.0.txt)

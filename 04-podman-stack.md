@@ -71,11 +71,14 @@ Quadlet `.pod` units are available from Podman 5.0. Podman 4 does not know the k
 | Rocky Linux 9, 10 and RHEL 9, 10 (not tested) | Podman 5 from RHEL 9.5 | Yes, with Podman 5 | Yes |
 | Ubuntu 24.04 LTS | 4.9.3 | No. Quadlet shows `unsupported key 'Pod' in group 'Container'`. | Yes |
 | Ubuntu 26.04 LTS | 5.7.0 | Yes | No. Release v0.1.82 has no CIS profile for 26.04. |
+| Fedora Linux 44 | 5.8.9 (`updates`) | Yes | No. The SCAP Security Guide has only a DRAFT CIS profile for Fedora. |
+| Fedora Linux 45 | 6.1.3 | Yes | No |
 
 The results:
 
 - On Ubuntu, a stack with `.pod` units operates only on Ubuntu 25.04 or higher. Of the supported versions, only Ubuntu 26.04 is possible.
 - Ubuntu 26.04 has no CIS content. Thus, on Ubuntu, a server for the stack gets only the immediate steps of [chapter 01](01-immediate-steps.md).
+- Fedora Linux has no CIS scan in this guide. Thus, on Fedora, a server for the stack gets only the immediate steps of [chapter 01](01-immediate-steps.md#fedora-linux).
 - If a server for the stack must have the CIS scan, use AlmaLinux 9 or AlmaLinux 10.
 
 Make sure, on the server:

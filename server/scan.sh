@@ -15,6 +15,8 @@
 #        HARDEN_DIR/cis-l1_<yyyy-MM-dd_HH-mm-ss>.html     the report for a person
 #        HARDEN_DIR/cis-l1_<yyyy-MM-dd_HH-mm-ss>.arf.xml  the full results (ARF)
 # The scan does not change the configuration of the server. Step 1 can install packages.
+# Operating systems: AlmaLinux, Rocky Linux and RHEL (9 and 10) and Ubuntu 24.04. On
+# Ubuntu 26.04 and on Fedora Linux, the script stops with exit code 1: no CIS profile.
 #
 # Options:
 #   --tailor-only    Do steps 1 and 2. Do not scan.

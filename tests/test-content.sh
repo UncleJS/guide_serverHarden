@@ -11,8 +11,8 @@
 #   tailor     server/scan.sh --tailor-only: autotailor must accept the tailoring, no error.
 #   scan       server/scan.sh: exit code 0 or 3, the HTML report and the ARF results are written.
 #   remediate  server/remediate.sh without --apply: a fix script is written, no change in /etc.
-# ubuntu2604 has no CIS profile: immediate as above, and scan.sh and remediate.sh must stop
-# with exit code 1 and the message "No CIS profile".
+# ubuntu2604, fedora44 and fedora45 have no CIS profile: immediate as above, and scan.sh and
+# remediate.sh must stop with exit code 1 and the message "No CIS profile".
 # tailor-ids: an ID in tailoring/ubuntu.* that ubuntu2404 skips is a FAIL. An ID in
 # tailoring/rhel.* that alma9 and alma10 both skip is a FAIL (only if both are tested).
 # The containers have network access: scan.sh installs the OpenSCAP packages, and on
@@ -24,7 +24,8 @@
 #
 # Usage: ./tests/test-content.sh [--keep] [<os> ...] [-h|--help]
 #   --keep   Do not remove the test containers and the test images at the end.
-#   <os>     Test only these OS: alma9 alma10 ubuntu2404 ubuntu2604. Default: all four.
+#   <os>     Test only these OS: alma9 alma10 ubuntu2404 ubuntu2604 fedora44 fedora45.
+#            Default: all six.
 
 set -euo pipefail
 KEEP=no

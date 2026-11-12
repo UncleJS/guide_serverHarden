@@ -37,13 +37,18 @@ SSG_CONTENT_DIR=/usr/share/xml/scap/ssg/content
 SSG_ID_PREFIX=xccdf_org.ssgproject.content
 # Ubuntu versions for which the upstream release has a CIS Level 1 Server profile that this guide uses.
 SSG_UBUNTU_VERSIONS="24.04"
+# Fedora Linux: immediate.sh operates on these versions and on higher versions.
+# The guide has no CIS scan for Fedora (see cis_content).
+FEDORA_MIN=44
+FEDORA_TESTED="44 45"
 
 # detect_os sets these values.
 OS_ID=""            # ID of /etc/os-release, for example almalinux or ubuntu
 OS_VERSION_ID=""    # VERSION_ID, for example 9.8 or 24.04
 OS_MAJOR=""         # first number of VERSION_ID
 OS_NAME=""          # PRETTY_NAME
-OS_FAMILY=""        # rhel or ubuntu
+OS_FAMILY=""        # rhel or ubuntu (Fedora Linux is in the family rhel)
+OS_VARIANT_ID=""    # VARIANT_ID, for example server or workstation (Fedora). Empty on most OS.
 ADMIN_GROUP=""      # group that lets a user use sudo: wheel (rhel) or sudo (ubuntu)
 SSH_UNIT=""         # systemd unit of the SSH server: sshd (rhel) or ssh (ubuntu)
 # cis_content sets these values.
@@ -107,18 +112,27 @@ detect_os() {
   OS_NAME="$(. /etc/os-release; echo "${PRETTY_NAME:-${ID:-unknown}}")"
   # shellcheck disable=SC1091
   like="$(. /etc/os-release; echo "${ID_LIKE:-}")"
+  # shellcheck disable=SC1091
+  OS_VARIANT_ID="$(. /etc/os-release; echo "${VARIANT_ID:-}")"
   OS_MAJOR="${OS_VERSION_ID%%.*}"
   case "$OS_ID" in
-    almalinux|rocky|rhel|centos|ol) OS_FAMILY=rhel ;;
+    almalinux|rocky|rhel|centos|ol|fedora) OS_FAMILY=rhel ;;
     ubuntu) OS_FAMILY=ubuntu ;;
     *)
       if [[ " ${like} " == *" rhel "* ]]; then OS_FAMILY=rhel
-      else die "This OS is not supported: ${OS_NAME}. Supported: AlmaLinux, Rocky Linux, RHEL (9 and 10) and Ubuntu (24.04 and 26.04)."
+      else die "This OS is not supported: ${OS_NAME}. Supported: AlmaLinux, Rocky Linux, RHEL (9 and 10), Fedora Linux (44 and higher) and Ubuntu (24.04 and 26.04)."
       fi ;;
   esac
   # SSH_UNIT is for the scripts that source this file.
   # shellcheck disable=SC2034
-  if [[ "$OS_FAMILY" == rhel ]]; then
+  if is_fedora; then
+    ADMIN_GROUP=wheel
+    SSH_UNIT=sshd
+    [[ "$OS_MAJOR" =~ ^[0-9]+$ ]] && ((OS_MAJOR >= FEDORA_MIN)) \
+      || die "This Fedora version is not supported: ${OS_NAME}. Supported: Fedora Linux ${FEDORA_MIN} and higher."
+    [[ " ${FEDORA_TESTED} " == *" ${OS_MAJOR} "* ]] \
+      || note "The guide was tested on Fedora Linux ${FEDORA_TESTED// / and }. This OS is ${OS_NAME}."
+  elif [[ "$OS_FAMILY" == rhel ]]; then
     ADMIN_GROUP=wheel
     SSH_UNIT=sshd
     [[ "$OS_MAJOR" == 9 || "$OS_MAJOR" == 10 ]] \
@@ -130,6 +144,10 @@ detect_os() {
       || note "The guide was tested on Ubuntu 24.04 and 26.04. This OS is ${OS_NAME}."
   fi
 }
+
+# is_fedora: true on Fedora Linux. Fedora is in the family rhel. Use this test only for the
+# items that are different on Fedora (dnf5, no EPEL, the zones of firewalld, no CIS profile).
+is_fedora() { [[ "$OS_ID" == fedora ]]; }
 
 # pkg_installed <package>
 pkg_installed() {
@@ -177,10 +195,11 @@ user_has_key() {
 }
 
 # sshd_config_dump: the effective configuration of the SSH server (sshd -T), in lower case keys.
+# OpenSSH 10.5 (Fedora 45) writes the keys of sshd -T in mixed case, for example PermitRootLogin.
 # Returns 1 if sshd is not installed or if sshd -T stops with an error.
 sshd_config_dump() {
   have sshd || return 1
-  sshd -T 2>/dev/null
+  sshd -T 2>/dev/null | awk '{$1 = tolower($1); print}'
 }
 
 # sshd_ports: the ports of the SSH server, one on each line. Default: 22.
@@ -190,7 +209,7 @@ sshd_ports() {
     note "'sshd -T' stopped with an error, thus the script uses the port 22. The error: $(printf '%s' "$dump" | head -n 3 | paste -sd ' ' -)"
     dump=""
   fi
-  ports="$(printf '%s\n' "$dump" | awk '$1 == "port" {print $2}' || true)"
+  ports="$(printf '%s\n' "$dump" | awk 'tolower($1) == "port" {print $2}' || true)"
   [[ -n "$ports" ]] || ports=22
   printf '%s\n' "$ports"
 }
@@ -251,7 +270,10 @@ firewall_port_allowed() {
 cis_content() {
   local name
   CIS_AVAILABLE=no
-  if [[ "$OS_FAMILY" == rhel ]]; then
+  # The SCAP Security Guide has only a DRAFT CIS profile for Fedora. This guide does not use it.
+  if is_fedora; then
+    return 0
+  elif [[ "$OS_FAMILY" == rhel ]]; then
     case "$OS_ID" in
       almalinux) name=almalinux ;;
       rocky) name=rl ;;
@@ -272,6 +294,11 @@ cis_content() {
 require_cis_content() {
   cis_content
   [[ "$CIS_AVAILABLE" == yes ]] && return 0
+  if is_fedora; then
+    die "No CIS profile: this guide has no CIS Level 1 Server profile for ${OS_NAME}." \
+        "The SCAP Security Guide has only a DRAFT CIS profile for Fedora. The guide does not use it." \
+        "The scan and the remediation are not available on this OS. immediate.sh operates on this OS."
+  fi
   die "No CIS profile: SCAP Security Guide ${SSG_VERSION} has no CIS Level 1 Server profile for ${OS_NAME}." \
       "The scan and the remediation are not available on this OS. immediate.sh operates on this OS."
 }

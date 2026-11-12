@@ -24,6 +24,7 @@ Rules for this chapter:
 - Run the commands on the server as `root`, unless the text says "on your computer".
 - After step 4, `root` cannot log in through SSH. Then log in as the admin user and run `sudo -i`.
 - "RHEL family" is AlmaLinux, Rocky Linux and RHEL, versions 9 and 10. "Ubuntu" is Ubuntu 24.04 LTS and 26.04 LTS.
+- Fedora Linux 44 and higher uses the commands of the RHEL family, with some differences. Refer to [Fedora Linux](#fedora-linux).
 - Replace the values in `<...>` with your own values. `<admin>` and `<name>` are the name of the admin user. `<server>` is the address of the server.
 - The step numbers are the same as the numbers in the report of `server/immediate.sh`.
 
@@ -47,12 +48,14 @@ Rules for this chapter:
   - [Mounts for `/tmp` and `/dev/shm`](#mounts-for-tmp-and-devshm)
 - [11. Optional: fail2ban](#11-optional-fail2ban)
 - [12. Backups](#12-backups)
+- [Fedora Linux](#fedora-linux)
+  - [Fedora Workstation](#fedora-workstation)
 - [Result](#result)
 - [Next](#next)
 
 ## Quick path
 
-The script `server/immediate.sh` examines steps 0 to 11 of this chapter and can do most of them.
+The script `server/immediate.sh` examines steps 0 to 10 of this chapter and can do most of them. It examines step 11 only with `--only 11`.
 The script cannot do these items:
 
 - the work at the provider (step 0),
@@ -74,7 +77,7 @@ The script sets a password with `passwd` only if you start it from a terminal.
    sudo ./server/immediate.sh --admin-user <name>
    ```
 
-   Result: for each step, the script prints one line or more, in the format `PASS|WARN|FAIL|INFO  step <n>: <text>`. Under each `WARN` line and each `FAIL` line, and under some `INFO` lines, a line `Fix: <text>` gives the command or the manual work that corrects the item. The last line gives the number of results of each type. The script changes nothing in this mode.
+   Result: for each step, the script prints one line or more, in the format `PASS|WARN|FAIL|INFO  step <n>: <text>`. A line `Fix: <text>` follows the `WARN` items and the `FAIL` items, and some `INFO` items. It gives the command or the manual work that corrects them. In step 4, one `Fix` line follows all `FAIL` lines of the `sshd` values. The last line gives the number of results of each type. The script changes nothing in this mode.
    If you are `root`, `sudo` is not necessary.
 
 4. Read the section of each step that is not `PASS`.
@@ -89,9 +92,10 @@ The script sets a password with `passwd` only if you start it from a terminal.
 
    The script examines each step, and then it does the changes for the items that are not `PASS`. It asks for a confirmation (`y`) before each change. Without the answer `y`, it does not do the change. After all steps, it shows the report again.
 
-   - Before the script replaces a file, it keeps a copy: `<file>.<yyyy-MM-dd_HH-mm-ss>.bak`.
+   - Before the script replaces or extends a file, it keeps a copy: `<file>.<yyyy-MM-dd_HH-mm-ss>.bak`.
    - Step 4 does not change the SSH server if you do not give `--admin-user`, or if the admin user does not exist, has no SSH key, is not in the group `wheel` or `sudo`, or has no password. If `sshd -t` finds an error in the new file, the script puts back the old file.
-   - The script never reboots the server.
+   - Step 4 also does not change the SSH server if `/etc/ssh/sshd_config` has no line `Include /etc/ssh/sshd_config.d/*.conf`. Without this line, the file `01-hardening.conf` has no effect. The script does not add the line: the line also activates the other files in `/etc/ssh/sshd_config.d/`. Examine these files, then add the line yourself.
+   - The script never reboots the server. If a change is done but only a reboot applies it, the script shows `done, a reboot is necessary`. At the end, it shows the number of these changes.
 
 6. If the report tells you to reboot, reboot the server:
 
@@ -115,9 +119,10 @@ The options:
 
 Step 11 (fail2ban) is optional. The script examines it only with `--only 11`. Without `--only`, the report has one `INFO` line for step 11.
 
-The exit code is `0` if no item has the result `FAIL`. It is `1` if one item or more has the result `FAIL`. It is `2` if the usage is not correct. With `--apply`, the exit code comes from the report after the changes.
+The exit code is `0` if no item has the result `FAIL`. It is `1` if one item or more has the result `FAIL`. It is `2` if the usage is not correct. With `--apply`, the exit code comes from the report after the changes. It is also `1` if one change or more failed (`Changes: <n> done, <n> failed, ...` with more than `0` failed). A reboot that is necessary does not change the exit code.
 
 The subsequent sections give each step in detail, for manual work.
+For the checks, the fixes and the tests of each step of the script, see [the reference of immediate.sh](docs/immediate-reference.md).
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -147,7 +152,7 @@ All operating systems:
 
    ```bash
    ip -brief address
-   sshd -T | grep -E '^port '
+   sshd -T | grep -iE '^port '
    ```
 
 7. Examine the cloud firewall (security group) in the web page of the provider. Record its state and its open ports.
@@ -174,6 +179,7 @@ needs-restarting -r
 
 The package name `dnf-utils` installs the package `yum-utils`. It contains the command `needs-restarting`.
 If `needs-restarting -r` shows `Reboot is required`, run `systemctl reboot`. This is the case after an update of the kernel.
+On Fedora, the command is `dnf needs-restarting -r`. Refer to [Fedora Linux](#fedora-linux).
 
 Ubuntu:
 
@@ -198,11 +204,12 @@ Result: `dnf check-update` shows no packages and its exit code is `0`. The exit 
 Make sure (Ubuntu):
 
 ```bash
-apt-get -s upgrade | grep -E '^[0-9]+ upgraded'
+apt-get -s full-upgrade | grep -c '^Inst '
 ls /var/run/reboot-required
 ```
 
-Result: `0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.` and `No such file or directory`.
+Result: `0` and `No such file or directory`.
+The script `server/immediate.sh` does the same count: it counts the lines `Inst` of `apt-get -s full-upgrade`. In report mode, the script does not run `apt-get update`. Thus the count applies to the package lists of the last `apt-get update`. The report shows the date of these lists.
 The package `unattended-upgrades` of [step 8](#8-automatic-security-updates) writes the file `/var/run/reboot-required` after an update of the kernel.
 
 [↑ Back to TOC](#table-of-contents)
@@ -372,7 +379,7 @@ Thus the file name of this step must sort before these names. The name `01-harde
 After the remediation of [chapter 02](02-openscap-cis-l1.md#5-make-the-fix-script-and-read-it), the directory also has the files `00-complianceascode-hardening.conf` and `01-complianceascode-reinforce-os-defaults.conf`. These names sort before `01-hardening.conf`. This is not a problem: the remediation writes `PermitRootLogin no` and no line `AllowUsers`. Thus the values of this step stay in effect.
 The remediation removes the lines `PermitRootLogin` and `MaxAuthTries` from `01-hardening.conf` and writes the same values in `00-complianceascode-hardening.conf`. Do not delete that file. See [Undo an SSH drop-in file](03-workable-server.md#undo-an-ssh-drop-in-file).
 
-The script `server/immediate.sh` writes the same file `01-hardening.conf` with the mode `0600`. If the file already has a line `AllowUsers`, the script keeps these names and adds the admin user. If the file already has a line `Port` and you do not give `--ssh-port`, the script keeps that port. The script runs `sshd -t` before it loads the configuration. If `sshd -t` finds an error, the script puts back the old file. On Ubuntu, after a change of the port, the script also runs `systemctl daemon-reload` and `systemctl restart ssh.socket`.
+The script `server/immediate.sh` writes the same file `01-hardening.conf` with the mode `0600`. If the file already has a line `AllowUsers`, the script keeps these names and adds the admin user. If the file already has a line `Port` and you do not give `--ssh-port`, the script keeps that port. The script runs `sshd -t` before it loads the configuration. If `sshd -t` finds an error, the script puts back the old file. On Ubuntu, after a change of the port, the script also runs `systemctl daemon-reload` and `systemctl restart ssh.socket`, but only if the unit `ssh.socket` is enabled.
 
 All operating systems:
 
@@ -384,6 +391,8 @@ All operating systems:
    ```
 
    Result: the line `Include /etc/ssh/sshd_config.d/*.conf`, and the list of the files in the directory.
+
+   If the line `Include` is not there, the file of the subsequent step has no effect. Examine the files in the directory first: the line also activates them. Then add the line at the top of `/etc/ssh/sshd_config`. The script `server/immediate.sh` shows `FAIL` and does not write `01-hardening.conf` without this line.
 
 2. Write the file. Replace `<admin>` with the name of the admin user:
 
@@ -438,7 +447,7 @@ All operating systems:
 Make sure, on the server:
 
 ```bash
-sshd -T | grep -E '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|maxauthtries|allowusers)'
+sshd -T | grep -iE '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|maxauthtries|allowusers)'
 ```
 
 Result:
@@ -450,6 +459,8 @@ passwordauthentication no
 kbdinteractiveauthentication no
 allowusers <admin>
 ```
+
+OpenSSH 10.5 and higher (for example on Fedora 45) shows the keys in mixed case, for example `PermitRootLogin no`. Thus the command uses `grep -i`.
 
 Make sure, on your computer, in a new terminal:
 
@@ -471,7 +482,7 @@ If you use a different port, use a port below `1024`. Only `root` can open such 
 
 **WARNING:** Keep one session open during this procedure. Do not remove the rule for port `22` from the firewall until a login on the new port operates.
 
-With `--apply --ssh-port <port>`, the script does steps 1 to 4 of this procedure on the server. Step 4 of the script gives the port the SELinux type, opens the port in the firewall if the firewall is active, and then writes the line `Port`. If the firewall is not active, step 6 of the script opens the port before it starts the firewall. The script keeps the rule for port `22`. It cannot open the port in the cloud firewall of the provider. Thus open the port in the cloud firewall before you start the script. Then do steps 5 and 6 of this procedure yourself.
+With `--apply --ssh-port <port>`, the script does steps 1 to 4 of this procedure on the server. Step 4 of the script gives the port the SELinux type, opens the port in the firewall if the firewall is active, and then writes the line `Port`. Step 4 of the script does these changes only if an item of step 4 has the result `FAIL` and no condition stops the change of the SSH server. Refer to the conditions in the [Quick path](#quick-path). If the firewall is not active, step 6 of the script opens the port before it starts the firewall. The script keeps the rule for port `22`. It cannot open the port in the cloud firewall of the provider. Thus open the port in the cloud firewall before you start the script. Then do steps 5 and 6 of this procedure yourself.
 If the port is not below `1024`, the script shows `WARN`.
 
 1. Open the new port in the firewall of the server and in the cloud firewall of the provider. If the firewall of the server is not active, do [step 6](#6-firewall) first.
@@ -542,7 +553,7 @@ If the port is not below `1024`, the script shows `WARN`.
 Make sure:
 
 ```bash
-sshd -T | grep -E '^port '
+sshd -T | grep -iE '^port '
 ss -tlpn | grep -E ':(22|<port>) '
 ```
 
@@ -642,6 +653,7 @@ firewall-cmd --reload
 - If SSH uses a different port, run `firewall-offline-cmd --add-port=<port>/tcp` before `systemctl enable --now firewalld`.
 - Remove `dhcpv6-client` only if the server does not use DHCPv6 for its IPv6 address. If you are not sure, keep it.
 - If the zone does not have a service, `--remove-service` shows `NOT_ENABLED`. This is not an error.
+- Fedora has different default zones. Refer to [Fedora Linux](#fedora-linux).
 
 Ubuntu (ufw):
 
@@ -735,6 +747,8 @@ All operating systems:
    systemctl restart postfix
    ```
 
+   The script `server/immediate.sh` shows `WARN` for each mail server that listens on a public address. It offers a change (`systemctl disable --now postfix`) only for Postfix, and only if the unit `postfix` is active. For a different mail server, the work is manual.
+
 Make sure:
 
 ```bash
@@ -763,6 +777,7 @@ systemctl enable --now dnf-automatic.timer
 - The timer `dnf-automatic.timer` uses the settings of `/etc/dnf/automatic.conf`. It starts each day at 06:00:00, with a random delay of up to 60 minutes.
 - Do not also enable `dnf-automatic-install.timer`, `dnf-automatic-download.timer` or `dnf-automatic-notifyonly.timer`. Those timers override the settings of the file.
 - The default `reboot = never` stays. The server does not reboot automatically.
+- Fedora uses `dnf5`, with different package and timer names. Refer to [Fedora Linux](#fedora-linux).
 
 Ubuntu:
 
@@ -892,6 +907,7 @@ systemctl enable --now apparmor
 ```
 
 If `aa-enabled` prints `No` after that, the kernel command line has `apparmor=0`. Remove that argument from `GRUB_CMDLINE_LINUX` and `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub` and in the files of `/etc/default/grub.d/`. Then run `update-grub` and reboot.
+If `aa-enabled` prints `Yes` but the unit `apparmor` is not active, the script `server/immediate.sh` offers `systemctl enable --now apparmor`.
 Do not install SELinux on Ubuntu.
 
 Make sure (RHEL family):
@@ -953,7 +969,7 @@ Result: the directory `/var/log/journal` exists, and the journal uses less than 
 
 ### Swap
 
-A small VPS without swap stops processes when the memory is full (OOM). Make a swap file of 2 GB on a server with less than 4 GB of memory.
+A small VPS without swap stops processes when the memory is full (OOM). On a server with less than 4 GB of memory, a swap file of 2 GB is necessary. On a server with 4 GB of memory or more, we recommend the same swap file.
 This procedure is for the file systems ext4 and XFS.
 
 All operating systems:
@@ -991,7 +1007,7 @@ stat -c '%a %U' /swapfile
 
 Result: a line for `/swapfile` with the size `2G`, and `600 root`.
 
-The script `server/immediate.sh` does this procedure. It does not make the swap file if the file `/swapfile` exists, if the file system of `/` is not ext4 or XFS, or if `/` has less than 3 GB of free space.
+The script `server/immediate.sh` does this procedure. If the server has no swap, the script shows `FAIL` with less than 4 GB of memory, and `WARN` with 4 GB or more. In the two cases, it offers the same swap file of 2 GB. It does not make the swap file if the file `/swapfile` exists, if the file system of `/` is not ext4 or XFS, or if `/` has less than 3 GB of free space.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -1041,6 +1057,10 @@ All operating systems:
    systemctl reboot
    ```
 
+   If `/tmp` is already a `tmpfs` mount (for example on Fedora), `systemctl daemon-reload` and `mount -o remount /tmp` apply the options without a reboot.
+
+The script `server/immediate.sh` tries `mount -o remount /tmp` on each operating system where `/tmp` is already a `tmpfs` mount. If `/tmp` is not a `tmpfs` mount, or if the remount fails, the line in `/etc/fstab` applies at the next reboot. Then the script shows `done, a reboot is necessary`. This is not a failed change.
+
 Make sure:
 
 ```bash
@@ -1072,6 +1092,8 @@ Ubuntu:
 ```bash
 apt-get -y install fail2ban
 ```
+
+On Fedora, the package `fail2ban` is in the Fedora repositories. Do not install `epel-release` on Fedora.
 
 On the RHEL family, fail2ban blocks an address with a rule in firewalld. Thus firewalld of [step 6](#6-firewall) must be active. On Ubuntu, fail2ban uses `nftables`. For `backend = systemd`, the package `python3-systemd` is necessary. These two packages are recommended packages of fail2ban. With the default settings, `apt-get` installs them. The script `server/immediate.sh` installs `fail2ban`, `nftables` and `python3-systemd` by name.
 
@@ -1147,6 +1169,72 @@ Make sure:
 
 [↑ Back to TOC](#table-of-contents)
 
+## Fedora Linux
+
+`server/immediate.sh` operates on Fedora Linux 44 and higher: Fedora Server and Fedora Workstation. The tests used containers of Fedora 44 and Fedora 45.
+Fedora has no CIS scan in this guide. `server/scan.sh` and `server/remediate.sh` stop with the message `No CIS profile`. Do only the steps of this chapter on Fedora.
+
+Use the commands of the RHEL family, with these differences:
+
+- Step 1: Fedora uses `dnf5`. The command `needs-restarting` is a part of `dnf`, from the package `dnf5-plugins`. Do not install `dnf-utils` on Fedora.
+
+  ```bash
+  dnf -y upgrade
+  dnf -y install dnf5-plugins
+  dnf needs-restarting -r
+  ```
+
+  The exit code of `dnf needs-restarting -r` is `1` if a reboot is necessary.
+
+- Step 4: the drop-in files of Fedora are `40-redhat-crypto-policies.conf` and `50-redhat.conf`. The file `01-hardening.conf` comes first, thus its values apply. If the installer wrote `01-permitrootlogin.conf`, `01-hardening.conf` also comes first. If a file comes before `01-hardening.conf`, for example `00-local.conf`, sshd uses its values. Then the script shows a `WARN` line with the name of the file.
+- Step 6: the default zone of Fedora Server is `FedoraServer`. It permits `ssh`, `dhcpv6-client` and `cockpit`. Remove `cockpit` as in [step 6](#6-firewall). The zone `public` of Fedora also permits `mdns` (`5353/udp`). The script shows it as an `INFO` line. Remove it if the server does not use network discovery:
+
+  ```bash
+  firewall-cmd --permanent --remove-service=mdns
+  firewall-cmd --reload
+  ```
+
+- Step 7: Fedora Server enables `cockpit.socket`. Disable it as in [step 7](#7-services-that-are-not-necessary).
+- Step 8: the package is `dnf5-plugin-automatic` and the timer is `dnf5-automatic.timer`. The file `/etc/dnf/automatic.conf` does not exist after the installation. Copy it from the default file of `dnf5`:
+
+  ```bash
+  dnf -y install dnf5-plugin-automatic
+  test -f /etc/dnf/automatic.conf || cp /usr/share/dnf5/dnf5-plugins/automatic.conf /etc/dnf/automatic.conf
+  sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
+         -e 's/^apply_updates *=.*/apply_updates = yes/' /etc/dnf/automatic.conf
+  systemctl enable --now dnf5-automatic.timer
+  ```
+
+  `dnf5 automatic` reads `/etc/dnf/automatic.conf`. Its values have priority over `/etc/dnf/dnf5-plugins/automatic.conf`. The timer `dnf-automatic.timer` is an alias of `dnf5-automatic.timer`. Fedora has no timers `dnf-automatic-install.timer`, `dnf-automatic-download.timer` or `dnf-automatic-notifyonly.timer`.
+
+- Step 9: SELinux is the same as on the RHEL family. Use `grubby` for the kernel options.
+- Step 10: Fedora has swap in the memory with zram (`/dev/zram0`). `swapon --show` shows it, and the script accepts it as swap. Fedora mounts `/tmp` as `tmpfs` with the unit `tmp.mount`, with `nosuid` and `nodev`, but without `noexec`. The line in `/etc/fstab` replaces that unit. Because `/tmp` is already a `tmpfs` mount, the script tries `mount -o remount /tmp`. If the remount fails, the line applies at the next reboot, and the script shows `done, a reboot is necessary`. A remount that operates was not tested: a rootless container does not permit it.
+- Step 11: install `fail2ban` from the Fedora repositories, without EPEL. The package `fail2ban-firewalld` sets `banaction = firewallcmd-rich-rules`. Thus fail2ban blocks addresses with rules in firewalld.
+
+[↑ Back to TOC](#table-of-contents)
+
+### Fedora Workstation
+
+Fedora Workstation is a desktop, not a server. The script does not remove the functions of the desktop.
+
+- Step 4: the package `openssh-server` is installed, but `sshd` is disabled. The script examines the configuration, and it does not start `sshd`. If `sshd` is not installed, the script does not install it. If SSH is necessary, do steps 3 and 4 first. Then run `systemctl enable --now sshd`.
+- Step 6: the default zone `FedoraWorkstation` opens the ports `1025-65535` for TCP and for UDP. Thus each service on such a port is open to the network. The script shows a `WARN` line. With `--apply`, it asks before it makes `public` the default zone. It adds the SSH rules to the zone `public` first.
+
+  ```bash
+  firewall-cmd --info-zone=public
+  firewall-cmd --permanent --zone=public --add-service=ssh
+  firewall-cmd --reload
+  firewall-cmd --set-default-zone=public
+  firewall-cmd --get-active-zones
+  ```
+
+  A connection of NetworkManager can have its own zone. Then the default zone does not apply to that connection. `firewall-cmd --get-active-zones` shows the zone of each interface.
+
+- Step 7: the script shows `avahi-daemon` and `cups` as `INFO` lines. It does not disable them. Printers and the discovery of devices in the network use them. Disable them only if you do not use these functions.
+- Step 8: GNOME Software (PackageKit) can download updates and install them at a reboot (offline updates). Use one method only: `dnf5-automatic.timer`, or the automatic updates of GNOME Software. The script shows an `INFO` line, and `WARN` lines in the place of `FAIL` lines for `dnf-automatic`. It does not change GNOME Software.
+
+[↑ Back to TOC](#table-of-contents)
+
 ## Result
 
 After this chapter, all lines of this table must be true. Without `--apply`, `server/immediate.sh` shows the result of steps 0 to 10. With `--only 11`, it shows the result of step 11. It does not examine step 12.
@@ -1154,14 +1242,14 @@ After this chapter, all lines of this table must be true. Without `--apply`, `se
 | Step | What must be true | Command |
 |------|-------------------|---------|
 | 0 | You have a snapshot. The console operates. The VPS is not of the container type. | `systemd-detect-virt` |
-| 1 | All packages are up to date. No reboot is necessary. | `dnf check-update`, `needs-restarting -r` or `apt-get -s upgrade`, `ls /var/run/reboot-required` |
+| 1 | All packages are up to date. No reboot is necessary. | `dnf check-update`, `needs-restarting -r` (Fedora: `dnf needs-restarting -r`) or `apt-get -s full-upgrade`, `ls /var/run/reboot-required` |
 | 2 | `root` has a new password. The time zone is UTC. The clock is synchronized. The host name is set. | `timedatectl show -p Timezone -p NTPSynchronized`, `hostnamectl hostname` |
 | 3 | The admin user logs in with an SSH key and can use `sudo` with a password. | `ssh -o PasswordAuthentication=no <admin>@<server>`, `sudo -v` |
-| 4 | `root` cannot log in through SSH. A password login is not possible. | `sshd -T \| grep -E '^(permitrootlogin\|passwordauthentication\|kbdinteractiveauthentication\|maxauthtries\|allowusers)'` |
+| 4 | `root` cannot log in through SSH. A password login is not possible. | `sshd -T \| grep -iE '^(permitrootlogin\|passwordauthentication\|kbdinteractiveauthentication\|maxauthtries\|allowusers)'` |
 | 5 | No unknown keys, users or agents. No `NOPASSWD` rule. | `grep -r NOPASSWD /etc/sudoers /etc/sudoers.d` |
 | 6 | The firewall is active for IPv4 and IPv6. Only the SSH port is open. | `firewall-cmd --list-all` or `ufw status verbose`, `nmap -Pn -4`, `nmap -Pn -6` |
 | 7 | No service that is not necessary listens on a public address. | `ss -tulpn` |
-| 8 | The security updates are automatic. | `systemctl is-enabled dnf-automatic.timer` or `apt-config dump APT::Periodic::Unattended-Upgrade` |
+| 8 | The security updates are automatic. | `systemctl is-enabled dnf-automatic.timer` (Fedora: `dnf5-automatic.timer`) or `apt-config dump APT::Periodic::Unattended-Upgrade` |
 | 9 | SELinux is `Enforcing`, or AppArmor is active. | `getenforce` or `aa-enabled` |
 | 10 | The journal is persistent. The server has swap. `/tmp` and `/dev/shm` have `nodev`, `nosuid` and `noexec`. | `ls -d /var/log/journal`, `swapon --show`, `findmnt -n -o OPTIONS /tmp`, `findmnt -n -o OPTIONS /dev/shm` |
 | 11 | Optional: fail2ban is active for `sshd`. | `fail2ban-client status sshd` |

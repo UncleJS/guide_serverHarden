@@ -38,15 +38,17 @@ IMAGE_OS_ALMA9=docker.io/library/almalinux:9.8
 IMAGE_OS_ALMA10=docker.io/library/almalinux:10.2
 IMAGE_OS_UBUNTU2404=docker.io/library/ubuntu:24.04
 IMAGE_OS_UBUNTU2604=docker.io/library/ubuntu:26.04
+IMAGE_OS_FEDORA44=docker.io/library/fedora:44
+IMAGE_OS_FEDORA45=docker.io/library/fedora:45
 # Third-party images that the scripts pull. scripts/uninstall.sh removes them if no container uses them.
-PULLED_IMAGES="${IMAGE_SHELLCHECK} ${IMAGE_MARKDOWNLINT} ${IMAGE_OS_ALMA9} ${IMAGE_OS_ALMA10} ${IMAGE_OS_UBUNTU2404} ${IMAGE_OS_UBUNTU2604}"
+PULLED_IMAGES="${IMAGE_SHELLCHECK} ${IMAGE_MARKDOWNLINT} ${IMAGE_OS_ALMA9} ${IMAGE_OS_ALMA10} ${IMAGE_OS_UBUNTU2404} ${IMAGE_OS_UBUNTU2604} ${IMAGE_OS_FEDORA44} ${IMAGE_OS_FEDORA45}"
 
 # The lint image (scripts/lint.sh removes it after the run).
 LINT_IMAGE="${IMAGE_PREFIX}lint:latest"
 
 # ---------------------------------------------------------------- test OS
 # OS names of tests/test-content.sh and scripts/build.sh.
-OS_NAMES=(alma9 alma10 ubuntu2404 ubuntu2604)
+OS_NAMES=(alma9 alma10 ubuntu2404 ubuntu2604 fedora44 fedora45)
 
 # os_base_image <os>: the pinned base image of the OS.
 os_base_image() {
@@ -55,13 +57,15 @@ os_base_image() {
     alma10)     echo "$IMAGE_OS_ALMA10" ;;
     ubuntu2404) echo "$IMAGE_OS_UBUNTU2404" ;;
     ubuntu2604) echo "$IMAGE_OS_UBUNTU2604" ;;
+    fedora44)   echo "$IMAGE_OS_FEDORA44" ;;
+    fedora45)   echo "$IMAGE_OS_FEDORA45" ;;
     *) return 1 ;;
   esac
 }
 # os_has_cis <os>: true if the guide has a CIS Level 1 Server profile for the OS.
-os_has_cis() { [[ "$1" != ubuntu2604 ]]; }
+os_has_cis() { [[ "$1" != ubuntu2604 && "$1" != fedora* ]]; }
 # os_family <os>: rhel or ubuntu (the name of the tailoring files).
-os_family() { case "$1" in alma*) echo rhel ;; *) echo ubuntu ;; esac; }
+os_family() { case "$1" in alma*|fedora*) echo rhel ;; *) echo ubuntu ;; esac; }
 test_image()     { echo "${IMAGE_PREFIX}test_$1:latest"; }
 test_container() { echo "${CONTAINER_PREFIX}test_$1"; }
 

@@ -62,10 +62,14 @@ Run the commands of the guide on the VPS. Do not run them on a development compu
 | Rocky Linux 9, 10 and RHEL 9, 10 | Yes (not tested) | Yes (not tested, same profile ID) | Package `scap-security-guide`. |
 | Ubuntu 24.04 LTS | Yes (tested in containers) | Yes | Upstream ComplianceAsCode release v0.1.82. The Ubuntu package `ssg-debderived` 0.1.71 has no content for 24.04. Profile `xccdf_org.ssgproject.content_profile_cis_level1_server`. |
 | Ubuntu 26.04 LTS | Yes (tested in containers) | No. Release v0.1.82 has no CIS profile for 26.04. | None |
+| Fedora Linux 44 and higher (Server and Workstation) | Yes (tested in containers on Fedora 44 and 45) | No. The SCAP Security Guide has only a DRAFT CIS profile for Fedora. The guide does not use it. | None |
 
 A stack with Quadlet `.pod` units must have Podman 5. Ubuntu 24.04 LTS has Podman 4. Thus, on Ubuntu, such a stack operates only on Ubuntu 25.04 or higher.
 Ubuntu 26.04 has no CIS content yet. Thus, on Ubuntu, a server for such a stack has no CIS scan until CIS content for 26.04 exists. Do only the immediate steps of chapter 01 on such a server.
 If a server for such a stack must have the CIS scan, use AlmaLinux 9 or AlmaLinux 10. See [chapter 04](04-podman-stack.md).
+
+Fedora Linux has no CIS scan in this guide. On Fedora, do only the immediate steps of chapter 01. `scan.sh` and `remediate.sh` stop with the message "No CIS profile".
+On Fedora Workstation, `immediate.sh` does not install or start an SSH server, and it does not disable the desktop services. See the Fedora notes in [chapter 01](01-immediate-steps.md#fedora-linux).
 
 The server must be a full virtual machine (for example KVM). A VPS of the container type (OpenVZ, LXC) is not sufficient. See step 0 of [chapter 01](01-immediate-steps.md#0-before-you-start).
 
@@ -110,7 +114,7 @@ Run the scripts on the server as `root` (with `sudo`), from the folder `guide_se
 
 | Script | Function |
 |--------|----------|
-| `server/immediate.sh [--apply] [--admin-user <name>] [--ssh-port <port>] [--only <n,n,...>] [-h\|--help]` | Examines steps 0 to 10 of chapter 01. Step 11 (fail2ban) runs only with `--only 11`. The script does not examine step 12 (backups). Without `--apply`, the script is in report mode: it changes nothing. For each step, it prints one line or more, `PASS\|WARN\|FAIL\|INFO  step <n>: <text>`. A `Fix:` line with the command that corrects the item follows each `WARN` and `FAIL` line. With `--apply`, the script does each change that is necessary. It asks for a confirmation before each change and keeps a `.bak` copy of each file that it replaces. Then it shows the report again. The script never reboots the server. Step 4 changes the SSH daemon only with `--admin-user`, and only if that user has an SSH key, a password and sudo rights. `--only` limits the work to the given step numbers. |
+| `server/immediate.sh [--apply] [--admin-user <name>] [--ssh-port <port>] [--only <n,n,...>] [-h\|--help]` | Examines steps 0 to 10 of chapter 01. Step 11 (fail2ban) runs only with `--only 11`. The script does not examine step 12 (backups). Without `--apply`, the script is in report mode: it changes nothing. For each step, it prints one line or more, `PASS\|WARN\|FAIL\|INFO  step <n>: <text>`. A `Fix:` line with the command or the manual work that corrects the items follows the `WARN` and `FAIL` items. With `--apply`, the script does each change that is necessary. It asks for a confirmation before each change and keeps a `.bak` copy of each file that it replaces or extends. Then it shows the report again. The script never reboots the server. If only a reboot applies a change, the script shows `done, a reboot is necessary`. Step 4 changes the SSH daemon only with `--admin-user`, only if that user has an SSH key, a password and sudo rights, and only if `/etc/ssh/sshd_config` has the line `Include /etc/ssh/sshd_config.d/*.conf`. `--only` limits the work to the given step numbers. For the checks and the fixes of each step, see [the reference of immediate.sh](docs/immediate-reference.md). |
 | `server/scan.sh [--tailor-only] [--no-tailoring] [-h\|--help]` | Installs the scanner if it is missing. Makes `/root/hardening/tailoring.xml` from the files in `tailoring/`. Scans the server with the CIS Level 1 Server profile. Writes the report `/root/hardening/cis-l1_<yyyy-MM-dd_HH-mm-ss>.html` and the results `/root/hardening/cis-l1_<yyyy-MM-dd_HH-mm-ss>.arf.xml`. `--tailor-only` makes the tailoring file and does not scan. `--no-tailoring` scans with the profile without changes. |
 | `server/remediate.sh [--apply] [-h\|--help]` | Writes the fix script `/root/hardening/fix_<stamp>.sh` (mode `0700`), so that you can read it first. Without `--apply`, the script changes nothing on the server. With `--apply`, the script refuses to continue if no admin user with an SSH key is in `AllowUsers`, if the firewall does not allow an SSH port, or (on Ubuntu) if the fix script does not keep ufw. Then you must type the word `APPLY`. Only then the fix script runs. The script writes the log `/root/hardening/fix_<stamp>.log`, runs `sshd -t` and reloads the SSH daemon. Then reboot the server and run `scan.sh` again. |
 | `server/common.sh` | The shared values of the scripts. Do not run it directly. |
@@ -131,8 +135,8 @@ The times in the file names are in UTC, in the format `yyyy-MM-dd_HH-mm-ss`.
 
 | Script | Exit code | Meaning |
 |--------|-----------|---------|
-| `server/immediate.sh` | `0` | No item has the result `FAIL`. With `--apply`, the exit code comes from the report after the changes. |
-| `server/immediate.sh` | `1` | One item or more has the result `FAIL`. |
+| `server/immediate.sh` | `0` | No item has the result `FAIL`. With `--apply`: no item has the result `FAIL` in the report after the changes, and no change failed. A reboot that is necessary does not change the exit code. |
+| `server/immediate.sh` | `1` | One item or more has the result `FAIL`, or an error occurred. With `--apply`: also if one change or more failed. |
 | `server/immediate.sh` | `2` | The usage is not correct. |
 | `server/scan.sh` | `0` | No rule failed. |
 | `server/scan.sh` | `3` | One rule or more failed. |
@@ -153,12 +157,12 @@ These scripts run on a development computer with rootless Podman. They are not f
 | Script | Function | Exit codes |
 |--------|----------|------------|
 | `scripts/install.sh [--no-build]` | Examines the prerequisites: Podman is installed and rootless, the user is not `root`, the systemd user session operates. Then it calls `build.sh`. This repo has no Quadlet units, thus it installs none. | `0` complete, `1` a prerequisite is missing or the build failed, `2` usage |
-| `scripts/build.sh [<os> ...]` | Builds the test images (all four OS if you give no OS name). Then it removes the dangling images of this repo. | `0` complete, `1` the build failed, `2` usage |
+| `scripts/build.sh [<os> ...]` | Builds the test images (all six OS if you give no OS name). Then it removes the dangling images of this repo. | `0` complete, `1` the build failed, `2` usage |
 | `scripts/lint.sh` | Runs shellcheck and markdownlint-cli2 in a `podman build` of `lint/Containerfile`. Then it removes the lint image. | `0` all checks passed, `1` a check failed, `2` usage |
 | `scripts/start.sh`, `scripts/stop.sh` | This repo has no service and no pod. The scripts tell you this. | `0`, `2` usage |
 | `scripts/restart.sh` | Calls `stop.sh`, then `start.sh`. | `0`, `2` usage |
 | `scripts/uninstall.sh [--purge] [--remove-quadlets]` | Removes the containers, the images that this repo built, the dangling images of this repo, and the pulled images of this repo (it keeps an image that a different container uses, and tells you). At the end, it examines Podman and the unit directory for leftovers. `--purge` also removes volumes, and `--remove-quadlets` also removes Quadlet units. This repo makes no volumes and no units. | `0` no leftovers, `1` leftovers found (it prints them), `2` usage |
-| `tests/test-content.sh [--keep] [<os> ...]` | For each OS (`alma9`, `alma10`, `ubuntu2404`, `ubuntu2604`; all four if you give no OS name), it builds a test image and runs the server scripts in a container: `immediate.sh` in report mode, `scan.sh --tailor-only`, `scan.sh` and `remediate.sh` without `--apply`. It makes sure that the scripts do not change `/etc`. It prints `PASS` or `FAIL` for each OS and step. It removes its containers and images at the end, but not with `--keep`. | `0` all passed, `1` a test failed, `2` usage |
+| `tests/test-content.sh [--keep] [<os> ...]` | For each OS (`alma9`, `alma10`, `ubuntu2404`, `ubuntu2604`, `fedora44`, `fedora45`; all six if you give no OS name), it builds a test image and runs the server scripts in a container: `immediate.sh` in report mode, `scan.sh --tailor-only`, `scan.sh` and `remediate.sh` without `--apply`. It makes sure that the scripts do not change `/etc`. It prints `PASS` or `FAIL` for each OS and step. It removes its containers and images at the end, but not with `--keep`. | `0` all passed, `1` a test failed, `2` usage |
 | `tests/in-container.sh [--no-cis]` | `test-content.sh` runs it in the test container. It does not run outside a container. | |
 
 All images and containers of this repo have the label `io.unclejs.repo=guide_serverharden` and the name prefix `guide_serverharden_`. The pinned image tags are in `scripts/common.sh`.
@@ -178,7 +182,7 @@ guide_serverHarden/
 ├── 04-podman-stack.md         chapter 04
 ├── server/                    the scripts that you run on the server
 ├── tailoring/                 the rules that the scan changes or removes (input of scan.sh)
-├── docs/                      the writing rules of the guide (ASD-STE100)
+├── docs/                      the writing rules (ASD-STE100) and the reference of immediate.sh
 ├── scripts/                   the scripts for developers (Podman, not the server)
 ├── lint/                      the lint container for developers
 └── tests/                     the tests for developers (containers, not the server)
@@ -188,7 +192,7 @@ guide_serverHarden/
 |--------|----------|
 | `server/` | `immediate.sh`, `scan.sh`, `remediate.sh` and `common.sh`. See [Scripts](#scripts). |
 | `tailoring/` | The tailoring files. `server/scan.sh` makes `tailoring.xml` from them. [Chapter 03](03-workable-server.md) gives the reason for each change. |
-| `docs/` | [ste100-checklist.md](docs/ste100-checklist.md): the rules for the text of the guide and of the scripts. |
+| `docs/` | [ste100-checklist.md](docs/ste100-checklist.md): the rules for the text of the guide and of the scripts. [immediate-reference.md](docs/immediate-reference.md): the checks, the fixes and the tests of each step of `server/immediate.sh`. |
 | `scripts/` | The scripts for developers. See [Scripts for developers](#scripts-for-developers). |
 | `lint/` | `Containerfile` for the lint of the scripts and the Markdown files. |
 | `tests/` | `test-content.sh` and its `Containerfile`. It makes sure in containers that the scripts and the SCAP content operate for each supported OS. |

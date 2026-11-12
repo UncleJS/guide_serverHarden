@@ -22,6 +22,9 @@
 #      SSH server, so that a new login uses the new configuration. Open sessions stay open.
 #   7. It tells you to test a new login, to reboot, and to scan again with scan.sh.
 #
+# Operating systems: the same as scan.sh. On Ubuntu 26.04 and on Fedora Linux, the script
+# stops with exit code 1: no CIS profile.
+#
 # CAUTION: The fix script has no undo. Make a snapshot of the server at the provider first.
 #
 # Options:

@@ -113,12 +113,14 @@ Make sure that all lines of this list are true:
 | RHEL 9, 10 (not tested) | The same packages | `/usr/share/xml/scap/ssg/content/ssg-rhel9-ds.xml`, `ssg-rhel10-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_server_l1` |
 | Ubuntu 24.04 LTS | `openscap-scanner`, `openscap-utils`, `curl`, `unzip`. The content comes from the upstream release v0.1.82. | `/root/hardening/ssg-ubuntu2404-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_level1_server` |
 | Ubuntu 26.04 LTS | None | None | None |
+| Fedora Linux 44 and higher | None | None | None |
 
 Notes:
 
 - Ubuntu 24.04: the Ubuntu package `ssg-debderived` 0.1.71 has no content for 24.04. Thus `server/scan.sh` downloads the upstream release of ComplianceAsCode.
 - Ubuntu 24.04: Canonical has its own tool, `usg` (Ubuntu Security Guide), for servers with an Ubuntu Pro subscription. This guide does not use it.
 - Ubuntu 26.04: the release v0.1.82 has no CIS profile for 26.04. Do only the immediate steps of [chapter 01](01-immediate-steps.md) on such a server.
+- Fedora Linux: this guide has no CIS scan for Fedora. The SCAP Security Guide has only a DRAFT CIS profile for Fedora, and the guide does not use it. Do only the immediate steps of [chapter 01](01-immediate-steps.md#fedora-linux).
 - A rootless Podman stack with Quadlet `.pod` units, as in [chapter 04](04-podman-stack.md), must have Podman 5. Ubuntu 24.04 has Podman 4, thus such a stack is possible only on Ubuntu 25.04 or higher. Thus a server for a rootless Podman stack that must have the CIS scan must be AlmaLinux 9 or AlmaLinux 10.
 - The number of rules is different for each operating system: 295 rules on AlmaLinux 9, 324 rules on AlmaLinux 10 and 408 rules on Ubuntu 24.04 (version 0.1.82). The tailoring of this guide removes one rule on the RHEL family and two rules on Ubuntu 24.04.
 
