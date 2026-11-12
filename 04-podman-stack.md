@@ -635,7 +635,7 @@ Rootless Podman writes the files of the images, the containers and the volumes w
 
 The effects on the scan of chapter 02:
 
-- The rule `no_files_unowned_by_user` and similar rules for files without a known owner or group can fail because of the files in `~<stack-user>/.local/share/containers`. These rules have no automatic fix. Look at the list of files in the report. If all files are in the container storage, the result is not a problem of the server. Write the reason in the tailoring of [chapter 03](03-workable-server.md).
+- The rule `no_files_unowned_by_user` and similar rules for files without a known owner or group can fail because of the files in `~<stack-user>/.local/share/containers`. These rules have no automatic fix. Look at the list of files in the report. If all files are in the container storage, the result is not a problem of the server. Write the reason in your list of known failures. See [Known failures](03-workable-server.md#known-failures).
 - The rule `file_permissions_unauthorized_world_writable` has a fix. The fix can remove the write permission for all users from files in the container storage. Then a container can fail.
 
 **CAUTION:** Read the fix of `file_permissions_unauthorized_world_writable` in the fix script before you apply the remediation. If the fix touches `~<stack-user>/.local/share/containers`, remove the rule from the remediation or stop the stack before the remediation and make sure that the stack operates after it. See [step 8](#8-make-sure-that-the-stack-operates).
