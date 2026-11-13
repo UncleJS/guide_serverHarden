@@ -11,7 +11,8 @@ This chapter tells you what to set, so that the stack and the hardening operate 
 Rules for this chapter:
 
 - Run the commands on the server as `root`, unless the text says "as `<stack-user>`" or "on your computer".
-- "RHEL family" is AlmaLinux, Rocky Linux and RHEL, versions 9 and 10. "Ubuntu" is Ubuntu 24.04 LTS and 26.04 LTS.
+- "RHEL family" is AlmaLinux, Rocky Linux and RHEL, versions 9 and 10. "Ubuntu" is Ubuntu 24.04 LTS and 26.04 LTS. "Fedora" is Fedora Linux 44 and higher.
+- Each section gives the operating systems that it applies to. Fedora has no CIS scan in this guide. Thus the CIS items of [step 6](#6-cis-items-that-affect-rootless-podman) apply to Fedora only if you set them yourself.
 - Replace the values in `<...>` with your own values:
   - `<stack-user>` is the user that owns the stack. `<uid>` is the user ID of that user (`id -u <stack-user>`).
   - `<https-port>` and `<http-port>` are the high ports that the pod publishes for HTTPS and HTTP, for example `8443` and `8080`. `<port>` is a different port of an application.
@@ -93,7 +94,7 @@ Result: `podman version 5.` and a minor version.
 
 ## 1. Packages
 
-RHEL family:
+RHEL family and Fedora:
 
 ```bash
 dnf install -y podman passt systemd-container
@@ -107,7 +108,7 @@ apt-get install -y podman passt uidmap dbus-user-session systemd-container catat
 
 - `passt` gives the program `pasta`. Rootless Podman 5 uses `pasta` for the network of a pod.
 - `systemd-container` gives the command `machinectl`. See [step 4](#4-access-to-the-stack-user).
-- On the RHEL family, the package `container-selinux` comes with `podman`.
+- On the RHEL family and Fedora, SELinux needs the package `container-selinux`. It usually comes with `podman`. Make sure with `rpm -q container-selinux`. If it is not installed, install it with `dnf install -y container-selinux`.
 
 Make sure:
 
@@ -115,7 +116,7 @@ Make sure:
 command -v podman pasta machinectl
 ```
 
-Result: three paths, for example `/usr/bin/podman`, `/usr/bin/pasta` and `/usr/bin/machinectl`.
+Result: three paths, for example `/usr/bin/podman`, `/usr/bin/pasta` and `/usr/bin/machinectl`. On Fedora, the paths start with `/usr/sbin`.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -123,7 +124,7 @@ Result: three paths, for example `/usr/bin/podman`, `/usr/bin/pasta` and `/usr/b
 
 The stack operates as a dedicated user. That user is not the admin user, and it cannot use `sudo`. If an attacker gets control of a container, the attacker gets only the rights of that user.
 
-**WARNING:** Do not add `<stack-user>` to the group `wheel` (RHEL family) or `sudo` (Ubuntu). Do not write a file for `<stack-user>` in `/etc/sudoers.d`.
+**WARNING:** Do not add `<stack-user>` to the group `wheel` (RHEL family and Fedora) or `sudo` (Ubuntu). Do not write a file for `<stack-user>` in `/etc/sudoers.d`.
 
 1. Make the user. Do not set a password:
 
@@ -137,7 +138,7 @@ The stack operates as a dedicated user. That user is not the admin user, and it 
    grep '^<stack-user>:' /etc/subuid /etc/subgid
    ```
 
-   Result: one line in each file, in the format `<stack-user>:<start>:65536`. `useradd` adds the ranges automatically. The start value is different for each OS, for example `100000` on AlmaLinux 9, `524288` on AlmaLinux 10 and `165536` on Ubuntu, when other users already have a range.
+   Result: one line in each file, in the format `<stack-user>:<start>:65536`. `useradd` adds the ranges automatically. The start value is different for each OS, for example `100000` on AlmaLinux 9, `524288` on AlmaLinux 10 and Fedora, and `165536` on Ubuntu, when other users already have a range.
 
 3. If a line is missing, add a range that no other user has. Then tell Podman about the new range:
 
@@ -271,7 +272,7 @@ Rootless Podman uses `pasta` for the network of the pod. `pasta` opens each publ
 
 2. Open a port of the application in the firewall only if clients connect to that port directly. For the ports `443` and `80`, see the subsequent sections.
 
-   RHEL family:
+   RHEL family and Fedora:
 
    ```bash
    firewall-cmd --permanent --add-port=<port>/tcp
@@ -317,13 +318,13 @@ There are two methods to serve the ports `443` and `80`:
 
 Use a redirect. It keeps the ports below `1024` for `root`. Use option C only if the server has no other users and no other services, and you accept the risk.
 
-**CAUTION:** CIS wants exactly one firewall framework. On the RHEL family, the CIS profile wants `firewalld` and wants the unit `nftables.service` disabled. On Ubuntu, the tailoring of this guide sets `var_network_filtering_service=ufw`, so the CIS checks and fixes use `ufw`. Thus put the redirect in firewalld or in ufw. Do not add a separate nftables table, a unit `nftables.service`, or a script with `iptables` commands.
+**CAUTION:** CIS wants exactly one firewall framework. On the RHEL family, the CIS profile wants `firewalld` and wants the unit `nftables.service` disabled. On Ubuntu, the tailoring of this guide sets `var_network_filtering_service=ufw`, so the CIS checks and fixes use `ufw`. Fedora has no CIS scan, but it also uses `firewalld` (chapter 01, [step 6](01-immediate-steps.md#6-firewall)). Thus put the redirect in firewalld or in ufw. Do not add a separate nftables table, a unit `nftables.service`, or a script with `iptables` commands.
 
 [↑ Back to TOC](#table-of-contents)
 
 ### Option A: redirect in firewalld
 
-RHEL family. These commands use the default zone.
+RHEL family and Fedora. These commands use the default zone. On Fedora Server, the default zone is `FedoraServer`. On Fedora Workstation, make `public` the default zone first, as in the [Fedora notes](01-immediate-steps.md#fedora-workstation) of chapter 01.
 
 1. Add the redirects for IPv4:
 
@@ -379,13 +380,13 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://<server>/
 
 Result: the HTTP code of the application, for example `200`.
 
-The redirect for IPv4 and the policy were tested on AlmaLinux 10.2 (firewalld 2.4.3). The rule for IPv6 makes the correct nftables rule, but a connection through IPv6 was not tested. AlmaLinux 9 was not tested.
+The redirect for IPv4 and the policy were tested on AlmaLinux 10.2 (firewalld 2.4.3). The rule for IPv6 makes the correct nftables rule, but a connection through IPv6 was not tested. AlmaLinux 9, Rocky Linux, RHEL and Fedora were not tested.
 
 [↑ Back to TOC](#table-of-contents)
 
 ### Option B: redirect in ufw
 
-Ubuntu. ufw reads the file `/etc/ufw/before.rules` for IPv4 and `/etc/ufw/before6.rules` for IPv6.
+Ubuntu 24.04 and 26.04. ufw reads the file `/etc/ufw/before.rules` for IPv4 and `/etc/ufw/before6.rules` for IPv6.
 
 1. Make a copy of the two files:
 
@@ -472,9 +473,9 @@ Result: `net.ipv4.ip_unprivileged_port_start = 80`.
 
 ### IP forward
 
-The CIS profile sets IP forwarding to off: `net.ipv4.ip_forward = 0` and `net.ipv6.conf.all.forwarding = 0`. On AlmaLinux 10, it also sets the values for `default`. The remediation of [chapter 02](02-openscap-cis-l1.md) writes these values in `/etc/sysctl.d/`.
+The CIS profile sets IP forwarding to off: `net.ipv4.ip_forward = 0` and `net.ipv6.conf.all.forwarding = 0`. On AlmaLinux 10, it also sets the values for `default`. The remediation of [chapter 02](02-openscap-cis-l1.md) writes these values in `/etc/sysctl.d/`. Ubuntu 26.04 and Fedora have no CIS scan. On them, the remediation does not change these values.
 
-A rootless stack with the default network of a pod operates with IP forwarding off:
+On all operating systems of this chapter, a rootless stack with the default network of a pod operates with IP forwarding off:
 
 - `pasta` receives each connection on a socket of the host and gives it to the network namespace of the pod. The kernel of the host does not forward packets. `slirp4netns`, the older network program of rootless Podman, operates in the same way.
 - A redirect of option A or option B changes the port only. The packet stays on the server.
@@ -499,13 +500,27 @@ Result: both values are `0`, and the published ports answer. See [step 8](#8-mak
 
 Chapter 01 and the CIS profile of chapter 02 set the items of this step. Each section gives the effect on rootless Podman and what to do.
 
+The CIS profile applies only to the RHEL family and Ubuntu 24.04. Ubuntu 24.04 cannot operate a stack with `.pod` units. Thus, on a stack server, it applies only to the RHEL family. On Ubuntu 26.04 and Fedora, the CIS sections (umask, AIDE, files in the container storage) apply only if you set those items yourself. The other sections apply as written:
+
+| Section | RHEL family | Ubuntu 26.04 | Fedora |
+|---------|-------------|--------------|--------|
+| [User namespaces](#user-namespaces) | Yes | Yes | Yes |
+| [umask 027](#umask-027) | Yes (CIS) | Only if you set it | Only if you set it |
+| [`/tmp` and `/dev/shm` with `noexec`](#tmp-and-devshm-with-noexec) | Yes | Yes | Yes |
+| [AIDE](#aide) | Yes (CIS) | Only if you install AIDE | Only if you install AIDE |
+| [Files in the container storage](#files-in-the-container-storage) | Yes (CIS) | No | No |
+| [SELinux and volumes](#selinux-and-volumes) | Yes | No | Yes |
+| [AppArmor on Ubuntu](#apparmor-on-ubuntu) | No | Yes | No |
+| [cgroups v2 delegation](#cgroups-v2-delegation) | Yes | Yes | Yes |
+| [Journal](#journal) | Yes | Yes | Yes |
+
 [↑ Back to TOC](#table-of-contents)
 
 ### User namespaces
 
 Rootless Podman makes a user namespace for each container. If `user.max_user_namespaces` is `0`, rootless Podman does not operate.
 
-The CIS Level 1 Server profile does not set this parameter. In release 0.1.82, the rule `sysctl_user_max_user_namespaces` is in the profiles `cui` and `ospp` of AlmaLinux 9. It is not in the profiles `stig` and `anssi`, and it is in no profile of AlmaLinux 10. The content for Ubuntu 24.04 does not have this rule. If you use a different profile or a different tailoring, make sure that it does not set the value `0`.
+The CIS Level 1 Server profile does not set this parameter. In release 0.1.82, the rule `sysctl_user_max_user_namespaces` is in the profiles `cui` and `ospp` of AlmaLinux 9. It is not in the profiles `stig` and `anssi`, and it is in no profile of AlmaLinux 10. The content for Ubuntu 24.04 does not have this rule. Ubuntu 26.04 and Fedora have no CIS scan, thus the kernel default applies. If you use a different profile or a different tailoring, make sure that it does not set the value `0`.
 
 Make sure:
 
@@ -520,7 +535,7 @@ Result: a value higher than `0`, for example the kernel default. The `grep` comm
 
 ### umask 027
 
-The CIS profile sets the umask `027` in `/etc/login.defs`, `/etc/profile` and `/etc/bashrc` (Ubuntu: `/etc/bash.bashrc`). New files of `<stack-user>` then get the mode `0640`, and new directories get `0750`.
+The CIS profile sets the umask `027` in `/etc/login.defs`, `/etc/profile` and `/etc/bashrc` (Ubuntu: `/etc/bash.bashrc`). New files of `<stack-user>` then get the mode `0640`, and new directories get `0750`. Ubuntu 26.04 and Fedora have no CIS scan, thus the guide does not set the umask `027` on them. Do the steps of this section on them only if you set such a umask yourself.
 
 The effects on the stack:
 
@@ -577,11 +592,13 @@ Do not remove `noexec` from the mounts. A build of this chapter with `noexec` wa
 The CIS profile installs AIDE and makes its database. AIDE reports each changed file. The storage of Podman changes all the time: layers, containers and the data of the volumes. If AIDE examines this directory, each report is full of changes, and you do not see a real change.
 
 - RHEL family: the default `/etc/aide.conf` does not examine `/home`. If you do not add `/home`, no change is necessary.
+- Fedora: the guide does not install AIDE, because Fedora has no CIS scan. If you install AIDE, the default `/etc/aide.conf` does not examine `/home` (the line `/home` is a comment). Use the commands of the RHEL family.
+- Ubuntu 26.04: the guide does not install AIDE, because Ubuntu 26.04 has no CIS scan. If you install AIDE, use the commands for Ubuntu.
 - Ubuntu: the default configuration examines all of `/` (file `/etc/aide/aide.conf.d/99_aide_root`). Thus the exclude is necessary.
 
 1. Add the exclude.
 
-   RHEL family (only if the configuration examines the home of `<stack-user>`):
+   RHEL family and Fedora (only if the configuration examines the home of `<stack-user>`):
 
    ```bash
    printf '!/home/<stack-user>/\\.local/share/containers\n' >> /etc/aide.conf
@@ -597,7 +614,7 @@ The CIS profile installs AIDE and makes its database. AIDE reports each changed 
 
 2. Make the database again, so that AIDE uses the new configuration.
 
-   RHEL family:
+   RHEL family and Fedora:
 
    ```bash
    aide --init
@@ -612,7 +629,7 @@ The CIS profile installs AIDE and makes its database. AIDE reports each changed 
 
 Make sure.
 
-RHEL family:
+RHEL family and Fedora:
 
 ```bash
 aide --config-check
@@ -636,7 +653,7 @@ The stack data is now not in AIDE. The backup and the restore test of [step 7](#
 
 Rootless Podman writes the files of the images, the containers and the volumes with the subordinate user IDs and group IDs of `<stack-user>`, for example `524288`. No user in `/etc/passwd` has these IDs. Some files of the images are writable by all users, for example a `/tmp` directory in an image.
 
-The effects on the scan of chapter 02:
+The effects on the scan of chapter 02 (RHEL family only. Ubuntu 26.04 and Fedora have no CIS scan):
 
 - The rule `no_files_unowned_by_user` and similar rules for files without a known owner or group can fail because of the files in `~<stack-user>/.local/share/containers`. These rules have no automatic fix. Look at the list of files in the report. If all files are in the container storage, the result is not a problem of the server. Write the reason in your list of known failures. See [Known failures](03-workable-server.md#known-failures).
 - The rule `file_permissions_unauthorized_world_writable` has a fix. The fix can remove the write permission for all users from files in the container storage. Then a container can fail.
@@ -657,7 +674,7 @@ This section uses the results of the scan in containers. A remediation on a serv
 
 ### SELinux and volumes
 
-RHEL family. Keep SELinux in the mode `Enforcing`, as in [step 9](01-immediate-steps.md#9-selinux-or-apparmor) of chapter 01. The CIS profile wants it too.
+RHEL family and Fedora. Keep SELinux in the mode `Enforcing`, as in [step 9](01-immediate-steps.md#9-selinux-or-apparmor) of chapter 01. On the RHEL family, the CIS profile wants it too.
 
 - Podman starts each container with the type `container_t` and a unique MCS label.
 - Podman gives a named volume the label `container_file_t` automatically. No option is necessary.
@@ -713,12 +730,18 @@ On Ubuntu, the stack operates only on 26.04, and 26.04 has no CIS scan. Thus the
 
 All supported operating systems use cgroups v2. Rootless Podman can set a limit for a container only for the controllers that systemd gives to the user manager (`Delegate=` in `user@.service`).
 
-| OS | Default controllers for the user |
-|----|----------------------------------|
-| AlmaLinux 9 | `memory pids` |
-| AlmaLinux 10, Ubuntu 24.04, Ubuntu 26.04 | `memory pids cpu` |
+| OS | systemd | Default controllers for the user |
+|----|---------|----------------------------------|
+| AlmaLinux 9 | 252 | `memory pids` |
+| Rocky Linux 9, RHEL 9 (not tested) | 252 | `memory pids` (the same systemd version as AlmaLinux 9) |
+| AlmaLinux 10 | 257 | `memory pids cpu` |
+| Rocky Linux 10, RHEL 10 (not tested) | 257 | `memory pids cpu` (the same systemd version as AlmaLinux 10) |
+| Ubuntu 24.04 | 255 | `memory pids cpu` |
+| Ubuntu 26.04 | 259 | `memory pids cpu` |
+| Fedora Linux 44 | 259 | `memory pids cpu` |
+| Fedora Linux 45 | 262 | `memory pids cpu` |
 
-If the units set a limit for the CPU (AlmaLinux 9), for `cpuset` or for IO, give the controllers to the user manager.
+If the units set a limit for the CPU (AlmaLinux 9, Rocky Linux 9, RHEL 9), for `cpuset` or for IO, give the controllers to the user manager. The procedure is the same on all operating systems of this chapter.
 
 **CAUTION:** The new value is valid only after the user manager starts again. The command in step 3 stops all containers of `<stack-user>`. Do it in a maintenance window, or reboot the server.
 

@@ -11,7 +11,7 @@ Rules for this chapter:
 - Read this chapter before [step 6](02-openscap-cis-l1.md#6-apply-the-remediation) of chapter 02.
 - Run the commands on the server as `root`, unless the text says "on your computer". Log in as the admin user and run `sudo -i`.
 - "RHEL family" is AlmaLinux, Rocky Linux and RHEL, versions 9 and 10.
-- Fedora Linux has no CIS scan in this guide. Thus this chapter does not apply to Fedora.
+- This chapter applies to the RHEL family and Ubuntu 24.04 LTS. Ubuntu 26.04 LTS and Fedora Linux have no CIS scan in this guide. Thus this chapter does not apply to them.
 - Replace the values in `<...>` with your own values: `<admin>` is the name of the admin user, `<user>` is a user name, `<stamp>` is the time in a file name.
 - The rule IDs in this chapter are without the prefix `xccdf_org.ssgproject.content_rule_`.
 - The facts about the content are for the SCAP Security Guide 0.1.82. A different version can have different rules.
@@ -89,6 +89,7 @@ The tailored profile has all rules of the profile, less the rules of the file `.
 |----|---------------------|-------------------------------|
 | AlmaLinux 9 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 294 of 295 |
 | AlmaLinux 10 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 323 of 324 |
+| Rocky Linux 9, 10 and RHEL 9, 10 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | Not tested |
 | Ubuntu 24.04 | `xccdf_org.ssgproject.content_profile_cis_level1_server_customized` | 406 of 408 |
 
 The RHEL family has one file for versions 9 and 10. AlmaLinux 9 and 10 have the rule `grub2_password`. Thus one rule is not selected on each version.

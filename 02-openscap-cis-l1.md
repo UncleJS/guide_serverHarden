@@ -11,6 +11,7 @@ Rules for this chapter:
 - Run the commands on the server as `root`, unless the text says "on your computer". Log in as the admin user and run `sudo -i`.
 - Run the scripts from the folder `guide_serverHarden`. See [Copy the files to the server](README.md#copy-the-files-to-the-server).
 - "RHEL family" is AlmaLinux, Rocky Linux and RHEL, versions 9 and 10.
+- This chapter applies to the RHEL family and Ubuntu 24.04 LTS. Ubuntu 26.04 LTS and Fedora Linux have no CIS scan. See [Supported operating systems and content](#supported-operating-systems-and-content).
 - Replace the values in `<...>` with your own values: `<admin>` is the name of the admin user, `<server>` is the address of the server, `<stamp>` is the time in a file name.
 - The times in the file names are in UTC, in the format `yyyy-MM-dd_HH-mm-ss`.
 
