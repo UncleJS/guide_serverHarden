@@ -194,6 +194,45 @@ user_has_key() {
   grep -qE '^[[:space:]]*[^#[:space:]]' "${home}/.ssh/authorized_keys"
 }
 
+# user_key_problem <user>: examine if sshd can use ~/.ssh/authorized_keys of the user.
+# sshd (StrictModes) refuses the keys if the home directory, ~/.ssh or authorized_keys has a
+# different owner or other users can write to it. sshd also reads only the files of
+# AuthorizedKeysFile ('sshd -T -C', if that command operates).
+# Prints the problem and returns 1 if there is a problem. Prints nothing and returns 0 if not.
+user_key_problem() {
+  local user="$1" home dir keys owner mode f found=0 match="" dump=""
+  home="$(user_home "$user")"
+  dir="${home}/.ssh"
+  keys="${dir}/authorized_keys"
+  if [[ -z "$home" || ! -d "$home" ]]; then echo "The home directory of ${user} does not exist."; return 1; fi
+  if ! user_has_key "$user"; then echo "The user ${user} has no SSH key in ${keys}."; return 1; fi
+  read -r owner mode < <(stat -L -c '%U %a' "$home" 2>/dev/null || echo "unknown 0")
+  if [[ "$owner" != "$user" && "$owner" != root ]] || (( 8#$mode & 8#022 )); then
+    echo "The home directory ${home} has the owner ${owner} and the mode ${mode}. sshd refuses the key if a different user owns it or if the group or other users can write to it (StrictModes)."; return 1
+  fi
+  read -r owner mode < <(stat -c '%U %a' "$dir" 2>/dev/null || echo "unknown 0")
+  if [[ "$owner" != "$user" ]] || (( 8#$mode & 8#022 )); then
+    echo "${dir} has the owner ${owner} and the mode ${mode}. The owner must be ${user}, and the group and other users must not write to it."; return 1
+  fi
+  read -r owner mode < <(stat -c '%U %a' "$keys" 2>/dev/null || echo "unknown 0")
+  if [[ "$owner" != "$user" ]] || (( 8#$mode & 8#022 )); then
+    echo "${keys} has the owner ${owner} and the mode ${mode}. The owner must be ${user}, and the group and other users must not write to it."; return 1
+  fi
+  # AuthorizedKeysFile: paths relative to the home directory, with the tokens %h, %u and %%.
+  if have sshd && dump="$(sshd -T -C "user=${user},host=localhost,addr=127.0.0.1" 2>/dev/null)"; then
+    for f in $(awk 'tolower($1) == "authorizedkeysfile" {for (i = 2; i <= NF; i++) print $i}' <<<"$dump"); do
+      found=1
+      f="${f//%h/$home}"; f="${f//%u/$user}"; f="${f//%%/%}"
+      [[ "$f" == /* ]] || f="${home}/${f}"
+      [[ "$f" == "$keys" ]] && match=yes
+    done
+    if ((found)) && [[ -z "$match" ]]; then
+      echo "AuthorizedKeysFile of sshd does not contain ${keys}. sshd does not read the key of ${user} in this file."; return 1
+    fi
+  fi
+  return 0
+}
+
 # sshd_config_dump: the effective configuration of the SSH server (sshd -T), in lower case keys.
 # OpenSSH 10.5 (Fedora 45) writes the keys of sshd -T in mixed case, for example PermitRootLogin.
 # Returns 1 if sshd is not installed or if sshd -T stops with an error.
@@ -221,8 +260,9 @@ sshd_allowed_users() {
 
 # ssh_access_problem: examine if a hardened SSH server will let an administrator in.
 # The CIS fix script and step 4 of immediate.sh disable the root login and the password login.
-# Prints the problem and returns 1 if no user is in AllowUsers with an authorized key
-# and membership of the admin group. Prints the name of the user and returns 0 if one is.
+# Prints the problem and returns 1 if no user is in AllowUsers with an authorized key that sshd
+# can use (user_key_problem) and membership of the admin group. Prints the name of the user
+# and returns 0 if one is.
 ssh_access_problem() {
   local users u
   if ! have sshd; then echo "sshd is not installed. The script cannot examine the SSH access."; return 1; fi
@@ -232,9 +272,9 @@ ssh_access_problem() {
   users="$(sshd_allowed_users)"
   if [[ -z "$users" ]]; then echo "AllowUsers is not set in the SSH configuration."; return 1; fi
   for u in $users; do
-    if user_exists "$u" && user_has_key "$u" && user_in_admin_group "$u"; then echo "$u"; return 0; fi
+    if user_exists "$u" && user_key_problem "$u" >/dev/null && user_in_admin_group "$u"; then echo "$u"; return 0; fi
   done
-  echo "No user in AllowUsers ($(echo "$users" | paste -sd ' ' -)) has an authorized key and is in the group ${ADMIN_GROUP}."
+  echo "No user in AllowUsers ($(echo "$users" | paste -sd ' ' -)) has an authorized key that sshd can use and is in the group ${ADMIN_GROUP}."
   return 1
 }
 

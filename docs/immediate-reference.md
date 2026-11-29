@@ -223,6 +223,7 @@ Chapter 01: [3. Admin user with an SSH key](../01-immediate-steps.md#3-admin-use
 | Password | `getent shadow <user>` | Set: `PASS`. Else `FAIL`. `sudo` asks for this password. |
 | SSH key | `~<user>/.ssh/authorized_keys`: a line that is not a comment | A key: `PASS`. Else `FAIL`. |
 | Owner and mode | `~<user>/.ssh` and `authorized_keys` | Owner `<user>`, mode `700` and `600`: `PASS`. Else `WARN`. Only if `~/.ssh` exists. |
+| Home directory | The mode of `~<user>` | The group and other users cannot write: `PASS`. Else `WARN`. `sshd` refuses the key (`StrictModes`). |
 | Login test | None | `INFO`: log in with the key and run `sudo -v`. |
 
 The step is the same on all OS, but the group is different.
@@ -236,6 +237,7 @@ The step is the same on all OS, but the group is different.
 | Group | `usermod -aG <group> <user>` | Only if the user is not in the group. |
 | Password | `passwd <user>` | Only on a terminal. |
 | Owner and mode | `chown <user>:<primary group>` and `chmod 0700` on `~/.ssh`; `chmod 0600` on `authorized_keys`; `restorecon -R ~/.ssh` if the command exists | Only if the result is `WARN`. The `chown` is not recursive. The `Fix:` line gives the same commands. |
+| Home directory | `chmod go-w ~<user>` | Only if the result is `WARN`. |
 
 Manual work: the SSH key. Copy it from your computer with `ssh-copy-id`. Then test the login and `sudo -v`.
 
@@ -269,6 +271,7 @@ The script writes its values in `/etc/ssh/sshd_config.d/01-hardening.conf`.
 | `MaxAuthTries` | `sshd -T` | 4 or less: `PASS`. Else `FAIL`. | All |
 | `AllowUsers` | `sshd -T` | With `--admin-user`: the user is in the list, `PASS`, else `FAIL`. Without it: `PASS` if a user of the list has a key and is in the group for `sudo`, else `FAIL`. | All |
 | Port | `sshd -T` | Only with `--ssh-port`: `sshd` uses the port, `PASS`, else `FAIL`. | All |
+| Old port | `sshd -T` | Only with `--ssh-port` and a `PASS` for the port: `sshd` also uses other ports, `INFO`. Remove them after a login on the new port operates. | All |
 | Files before the drop-in | `/etc/ssh/sshd_config.d/*.conf` that sort before `01-hardening.conf` | Only if a value is `FAIL` and the drop-in exists: `WARN` with the names. `sshd` uses the first value that it reads. | All |
 | `sshd -T` error | `sshd -T` | An error: `FAIL`. | All |
 | Port number | `--ssh-port` | Only for a port that is not 22. 1024 or more: `WARN`. | All |
@@ -286,8 +289,8 @@ A Fedora Workstation has no active `sshd`. The step gives `INFO`, and the script
 | Mode of the drop-in | `chmod 0600 /etc/ssh/sshd_config.d/01-hardening.conf` | If the mode is not `600`. |
 | cloud-init | Write `/etc/cloud/cloud.cfg.d/99-hardening.cfg`, mode `0644`, with `ssh_pwauth: false` and `disable_root: true` | If the result is `FAIL`. |
 | SELinux label | Install `policycoreutils-python-utils`. Then `semanage port -a -t ssh_port_t -p tcp <port>`, or `-m` if the port has a different label. | A port that is not 22, SELinux on, and no label. One `sshd` item or more is `FAIL`, and no refusal applies. |
-| Firewall | Open the port (the change of step 6) | A port that is not 22, the firewall is active, and it does not permit the port. One `sshd` item or more is `FAIL`, and no refusal applies. |
-| Drop-in | Write `01-hardening.conf` (see below), then `sshd -t`, then load the configuration. | One `sshd` item or more is `FAIL`, and no refusal applies. |
+| Firewall | Open the port (the change of step 6) | `--ssh-port` is given, the firewall is active, and it does not permit the port. One `sshd` item or more is `FAIL`, and no refusal applies. |
+| Drop-in | Write `01-hardening.conf` (see below), then `sshd -t`, then load the configuration. | One `sshd` item or more is `FAIL`, and no refusal applies. The script examines the refusals again before the write. It also examines each port that `sshd` opens after the change and not before: the port must have the SELinux label (not for 22, SELinux on), and the active firewall must permit it. If not, the change fails and the file does not change. |
 
 The script writes these lines in `01-hardening.conf`, mode `0600`:
 
@@ -297,11 +300,13 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 MaxAuthTries 4
 AllowUsers <admin user> <the users of AllowUsers in the file now>
+Port 22
 Port <port>
 ```
 
 - `Port` comes from `--ssh-port`, if it is not 22. Without `--ssh-port`, the script keeps the `Port` lines of the file. With `--ssh-port 22`, it removes them.
-- Before the write, the script keeps a `.bak` copy. If `sshd -t` finds an error, it puts back the copy (or removes the new file). The change fails.
+- A move to a new port (the file has no line `Port <port>`): the script keeps the `Port` lines of the file and adds `Port <port>`. If the file has no `Port` line and no other file of `sshd` has one, `sshd` uses the port 22 now. Then the script also writes `Port 22`. Thus the SSH session stays possible on the old port. The script does not remove the old port. Remove the line yourself after a login on the new port operates (chapter 01, [Optional: a different SSH port](../01-immediate-steps.md#optional-a-different-ssh-port)). If the file already has `Port <port>`, the script keeps all `Port` lines of the file.
+- Before the write, the script keeps a `.bak` copy. If the copy, the write, the mode, `mkdir -p /run/sshd` (Ubuntu) or `sshd -t` fails, it puts back the copy (or removes the new file). The change fails. If the script cannot put back the copy, it logs `ERROR` and the command that puts it back.
 - To load the configuration: on Ubuntu, if the port changed and `ssh.socket` is enabled, the script runs `systemctl daemon-reload` and `systemctl restart ssh.socket`. Else, if the unit `sshd` or `ssh` is active, it runs `systemctl reload`. If no unit is active, it logs the start command. It does not start the unit.
 
 **Refusals.** The script does not change `sshd`, the SELinux label or the firewall port if one of these conditions applies. It logs `Step 4: the script does not change the SSH server. <reason>`.
@@ -309,7 +314,8 @@ Port <port>
 - `/etc/ssh/sshd_config` has no `Include /etc/ssh/sshd_config.d/*.conf` line. Without it, `01-hardening.conf` has no effect. The script does not add the line: the line can activate other files in `sshd_config.d`, and these files can change the values. `sshd -t` examines only the syntax. It does not show that a login with the key operates.
 - `--admin-user` is not given.
 - The admin user does not exist.
-- The admin user has no SSH key.
+- The admin user has no SSH key that `sshd` can use: no key line in `~/.ssh/authorized_keys`; the group or other users can write to the home directory, `~/.ssh` or `authorized_keys`; a different user owns `~/.ssh` or `authorized_keys`, or the home directory (`root` is permitted for the home directory); or `AuthorizedKeysFile` of `sshd -T -C user=<user>,host=localhost,addr=127.0.0.1` does not contain `~/.ssh/authorized_keys`. The script examines `AuthorizedKeysFile` only if that command operates.
+- `~/.ssh` of the admin user does not have the mode `700`.
 - The admin user is not in the group `wheel` or `sudo`.
 - The admin user has no password.
 
@@ -327,6 +333,9 @@ Manual work: the `Include` line, and the files that sort before `01-hardening.co
 - Fedora Workstation (simulated: `VARIANT_ID=workstation`, `sshd` disabled): `sshd` stayed disabled.
 - AlmaLinux 9 and Ubuntu 24.04, `Include` line removed, `--apply --only 4 --admin-user admin` (the user has a key, a password and the group): the script refused the change and did not write `01-hardening.conf`. On Ubuntu 24.04, the change for `/run/sshd` occurred. Exit code 1 (the `Include` item stays `FAIL`).
 - The same test with the `Include` line: the script wrote `01-hardening.conf`. All items of step 4 were `PASS`, exit code 0.
+- AlmaLinux 9 and Ubuntu 24.04, `--apply --only 4 --admin-user admin --ssh-port 2222`: the script wrote `Port 22` and `Port 2222`, and `sshd -T` gave both ports. The report after the change gave `PASS` for the port and `INFO` for the port 22, with no `FAIL`. After the line `Port 22` was removed, a new run kept only `Port 2222`.
+- AlmaLinux 9 and Ubuntu 24.04: the script refused the change for a home directory with the mode `777`, for `authorized_keys` with the mode `666`, and for an `AuthorizedKeysFile` in `/etc/ssh/keys`. With a bad drop-in that sorts after `01-hardening.conf`, `sshd -t` failed and the script put back the old file.
+- AlmaLinux 9, with a simulated active `firewalld` that does not permit `2223/tcp`: the change of the firewall was not accepted. The script did not write `01-hardening.conf`, and the change failed.
 - Not tested: a real SSH login with the key, `semanage` for a port, a different port on the RHEL family with SELinux on, the cloud-init file on a real cloud server.
 
 [↑ Back to TOC](#table-of-contents)
@@ -388,12 +397,12 @@ On Fedora Workstation, the default zone is `FedoraWorkstation`. It opens the por
 | Item | Change | Conditions |
 |------|--------|------------|
 | Package | Install `firewalld` or `ufw` | Not installed. |
-| IPv6 | `sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw` | Ubuntu, `FAIL`. |
-| Defaults | `ufw default deny incoming && ufw default allow outgoing` | Ubuntu, `FAIL`. |
+| IPv6 | Keep a `.bak` copy of `/etc/default/ufw`. Then `sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw`, or add the line `IPV6=yes` if the file has no line `IPV6=`. If `ufw` is active: `ufw reload`. | Ubuntu, `FAIL`. The change fails if the file does not contain `IPV6=yes` after the change. |
 | SSH port (RHEL family, Fedora) | `firewalld` active: `firewall-cmd --permanent --add-service=ssh` (port 22) or `--add-port=<port>/tcp`, then `firewall-cmd --reload`. Not active: `firewall-offline-cmd` with the same option. | Each port that is `FAIL`. |
 | SSH port (Ubuntu) | `ufw allow OpenSSH` (port 22, if the app profile exists), else `ufw allow <port>/tcp` | Each port that is `FAIL`. |
-| Start the firewall | `systemctl enable --now firewalld`, or `ufw --force enable` | The script refuses if an SSH port is not permitted. |
-| Zone `FedoraWorkstation` | Add the SSH rules to the zone `public`, `firewall-cmd --reload`, then `firewall-cmd --set-default-zone=public` | Fedora, if the default zone is `FedoraWorkstation` and it has a port range. |
+| Defaults | `ufw default deny incoming && ufw default allow outgoing` | Ubuntu, `FAIL`. This change comes after the changes of the SSH ports. If `ufw` is active, the script refuses if `sshd -T` stops with an error or if an SSH port is not permitted. |
+| Start the firewall | `systemctl enable --now firewalld`, or `ufw --force enable` | The script refuses if `sshd -T` stops with an error (`sshd` installed) or if an SSH port is not permitted. |
+| Zone `FedoraWorkstation` | Add the SSH rules to the zone `public`, `firewall-cmd --reload`, then `firewall-cmd --set-default-zone=public` | Fedora, if the default zone is `FedoraWorkstation` and it has a port range. The script refuses if `sshd -T` stops with an error (`sshd` installed). |
 | `cockpit` | Remove the service `cockpit` from the default zone | In the zone. If `firewalld` was not installed, the script also adds this change. |
 
 Manual work: port ranges in a zone that is not `FedoraWorkstation`, `dhcpv6-client`, `mdns`. Also the cloud firewall of the provider (step 0).
@@ -404,6 +413,8 @@ Manual work: port ranges in a zone that is not `FedoraWorkstation`, `dhcpv6-clie
 - AlmaLinux 9 and 10, `--apply`: the script installed `firewalld`, added the SSH rule and removed `cockpit`. `firewalld` did not start in the container. The script reports this change as failed.
 - Ubuntu 24.04, `--ssh-port 2222`: the script installed `ufw`, set the defaults, and permitted `2222` and `22`. `ufw enable` failed in the container.
 - Fedora 44: the script set the default zone `public`, with SSH.
+- Ubuntu 24.04, `--apply --only 6` with `DEFAULT_INPUT_POLICY="ACCEPT"`: the script asked for the SSH rule first, then for the defaults. Without a line `IPV6=` in `/etc/default/ufw`, the script kept a `.bak` copy and added `IPV6=yes`.
+- Ubuntu 24.04, with a bad option in a file of `sshd_config.d`: `sshd -T` stopped with an error, and the script did not start `ufw`.
 - Not tested: a firewall that operates on a server, a lockout test from a second computer.
 
 [↑ Back to TOC](#table-of-contents)
@@ -499,9 +510,9 @@ Chapter 01: [9. SELinux or AppArmor](../01-immediate-steps.md#9-selinux-or-appar
 | Item | Command or file | Result | OS |
 |------|-----------------|--------|----|
 | `getenforce` | The command | Not installed: `FAIL`. The step stops. | RHEL family, Fedora |
-| Mode now | `getenforce` | `Enforcing`: `PASS`. `Permissive`: `FAIL`. `Disabled`: `FAIL`, and the step stops. | RHEL family, Fedora |
+| Mode now | `getenforce` | `Enforcing`: `PASS`. `Permissive`: `FAIL`. `Disabled`: `FAIL`, and the step stops. `Disabled`, but the change from `Disabled` is done (`/.autorelabel` exists, `SELINUX=permissive` or `enforcing`, and `grubby --info=DEFAULT` has no `selinux=` or `enforcing=`): `WARN`, a reboot is necessary, and the step stops. | RHEL family, Fedora |
 | Mode at boot | `SELINUX=` in `/etc/selinux/config` | `enforcing`: `PASS`. Else `FAIL` (only if the mode now is `Enforcing`). | RHEL family, Fedora |
-| Kernel arguments | `/proc/cmdline` has `selinux=` or `enforcing=` | Found: `FAIL`. Else `PASS`. | RHEL family, Fedora |
+| Kernel arguments | `/proc/cmdline` has `selinux=` or `enforcing=` | Found: `FAIL`. Found, but `grubby --info=DEFAULT` does not have them: `WARN`, a reboot is necessary. Else `PASS`. | RHEL family, Fedora |
 | AppArmor | `aa-enabled` | `Yes`: `PASS`. Else `FAIL`. | Ubuntu |
 | Unit | `apparmor` | Active: `PASS`. Else `FAIL`. Only with systemd. | Ubuntu |
 
@@ -519,7 +530,7 @@ Chapter 01: [9. SELinux or AppArmor](../01-immediate-steps.md#9-selinux-or-appar
 
 Manual work:
 
-- The reboot after the change from `Disabled` and after the change of the kernel arguments. After the relabel, the mode is `Permissive`. Run the script again to set `enforcing`.
+- The reboot after the change from `Disabled` and after the change of the kernel arguments. Until the reboot, the report after the changes gives `WARN` for these items, not `FAIL`. Thus the necessary reboot does not change the exit code. After the relabel, the mode is `Permissive`. Run the script again to set `enforcing`.
 - `apparmor=0` on the kernel command line. The `Fix:` line tells you to remove it from `GRUB_CMDLINE_LINUX` and `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub` and in the files in `/etc/default/grub.d/`. Then run `update-grub` and reboot.
 
 **Tests.**
@@ -539,7 +550,7 @@ Chapter 01: [10. Journal, swap, /tmp and /dev/shm](../01-immediate-steps.md#10-j
 |------|-----------------|--------|
 | Journal | `/etc/systemd/journald.conf.d/10-hardening.conf` has the line `Storage=persistent`, and `/var/log/journal` exists | Both: `PASS`. Else `FAIL`. |
 | Swap | `swapon --show` | In a container: `INFO`. Swap: `PASS`. No swap and less than 4 GB (3906250 KiB) of memory: `FAIL`. No swap and 4 GB or more: `WARN`. |
-| `/tmp` | `findmnt /tmp` and `/etc/fstab` | The mount is `tmpfs` with `nosuid`, `nodev` and `noexec`: `PASS`. Else, `/etc/fstab` has a correct line: `WARN`. Else `FAIL`. |
+| `/tmp` | `findmnt /tmp` and `/etc/fstab` | The mount is `tmpfs` with `nosuid`, `nodev` and `noexec`: `PASS`. The mount is a separate partition (not `tmpfs`) with the three options: `PASS`. CIS accepts this. Else, `/etc/fstab` has a correct line: `WARN`. A separate partition (a mount or a line in `/etc/fstab` that is not `tmpfs`) without the three options: `FAIL`, manual work. Else `FAIL`. |
 | `/dev/shm` | `findmnt /dev/shm` and `/etc/fstab` | The same as `/tmp`. |
 
 The step is the same on all OS. On Ubuntu 26.04 and Fedora, `/tmp` is often a `tmpfs` mount of `tmp.mount`, without `noexec`.
@@ -549,15 +560,15 @@ The step is the same on all OS. On Ubuntu 26.04 and Fedora, `/tmp` is often a `t
 | Item | Change | Conditions |
 |------|--------|------------|
 | Journal | `mkdir -p /var/log/journal`. Write `10-hardening.conf`, mode `0644`: `[Journal]`, `Storage=persistent`, `SystemMaxUse=500M`, `Compress=yes`. Then `systemctl restart systemd-journald`. | `FAIL`. |
-| Swap | `install -m 0600` an empty `/swapfile`, `dd` 2048 MiB, `mkswap`, `swapon`. Add `/swapfile  none  swap  sw  0  0` to `/etc/fstab` (with a `.bak` copy), if the line is not there. | `FAIL` or `WARN`. The script refuses if `/swapfile` exists, if `/` is not `ext4` or `xfs`, or if `/` has 3 GiB of free space or less. |
+| Swap | `install -m 0600` an empty `/swapfile`, `dd` 2048 MiB, `mkswap`, `restorecon /swapfile` (if SELinux operates), `swapon`. Add `/swapfile  none  swap  sw  0  0` to `/etc/fstab` (with a `.bak` copy), if the line is not there. If the last line of `/etc/fstab` has no newline, the script adds one first. | `FAIL` or `WARN`. The script refuses if `/swapfile` exists, if `/` is not `ext4` or `xfs`, or if `/` has 3 GiB of free space or less. |
 | `/tmp`, `FAIL` | Write in `/etc/fstab`: `tmpfs  /tmp  tmpfs  rw,nosuid,nodev,noexec,relatime,mode=1777,size=<size>  0  0`. The size is `512M` with less than 2 GB (1953125 KiB) of memory, else `2G`. Then `systemctl daemon-reload`. If `/tmp` is a `tmpfs` mount now: `mount -o remount /tmp`. | `FAIL`. If `/tmp` is not a `tmpfs` mount, or the remount fails, the script logs `done, a reboot is necessary`. This is not a failed change, and the exit code does not change. |
 | `/tmp`, `WARN` | `systemctl daemon-reload`, then `mount -o remount /tmp` | `WARN`, and `/tmp` is a `tmpfs` mount now. Else the `Fix:` line is `systemctl reboot`, and the script makes no change. If the remount fails, the script logs `done, a reboot is necessary`. This is not a failed change. |
 | `/dev/shm`, `FAIL` | Write in `/etc/fstab`: `tmpfs  /dev/shm  tmpfs  rw,nosuid,nodev,noexec,relatime  0  0`. Then `systemctl daemon-reload` and `mount -o remount /dev/shm`. | `FAIL`. |
 | `/dev/shm`, `WARN` | `mount -o remount /dev/shm` | `WARN`. |
 
-For each change of `/etc/fstab`, the script keeps a `.bak` copy. It removes the lines for the mount point that are not comments and adds the new line. It sets the mode `0644` and runs `restorecon` if the command exists. If `findmnt --verify` finds an error, the script puts back the old file.
+For each change of `/etc/fstab`, the script keeps a `.bak` copy. It removes the lines for the mount point that are not comments and adds the new line. It sets the mode `0644` and runs `restorecon` if the command exists. If `findmnt --verify` finds an error, the script puts back the old file. The script does not remove a line that is not `tmpfs` (for example a separate disk partition). If `/etc/fstab` has such a line for the mount point, the change fails and the file does not change.
 
-Manual work: the reboot for `/tmp`, and swap on a file system that is not `ext4` or `xfs` (for example `btrfs` on Fedora Workstation).
+Manual work: the reboot for `/tmp`, swap on a file system that is not `ext4` or `xfs` (for example `btrfs` on Fedora Workstation), and a separate partition for `/tmp` or `/dev/shm` without `nosuid`, `nodev` and `noexec`. For the partition, add the three options to its line in `/etc/fstab`. Then run `findmnt --verify && systemctl daemon-reload && mount -o remount /tmp`.
 
 **Tests.**
 
@@ -597,14 +608,15 @@ enabled = true
 backend = systemd
 ```
 
-With `--ssh-port` and a port that is not 22, the script adds `port = <port>` under `[sshd]`.
+If the SSH server uses a port that is not 22, the script adds `port = <ports>` under `[sshd]`. The ports are the ports of `sshd -T` and the port of `--ssh-port`, in numerical order, with commas between them (for example `port = 2222`). The report and the change use the same content. Thus a second run gives `PASS`.
 
 **Fixes with --apply.**
 
 | Item | Change | Conditions |
 |------|--------|------------|
 | Package (Fedora) | Install `fail2ban` | Not installed. |
-| Package (RHEL family) | Install `epel-release`, then `fail2ban` | Not installed. |
+| Package (AlmaLinux, Rocky Linux) | Install `epel-release`, then `fail2ban` | Not installed. |
+| Package (RHEL) | `subscription-manager repos --enable codeready-builder-for-rhel-<major>-<arch>-rpms`, install `https://dl.fedoraproject.org/pub/epel/epel-release-latest-<major>.noarch.rpm`, then `fail2ban` | Not installed. RHEL has no package `epel-release` in its repositories. The script enables CodeReady Builder also if `epel-release` is installed. If `subscription-manager` cannot enable it (for example a cloud image with RHUI), the script installs `dnf-plugins-core` if necessary and uses `dnf config-manager --set-enabled`: first for the standard name if `dnf repolist --all` has it, else for each repository `codeready-builder*-rpms` that is not debug, source, beta, EUS, E4S, AUS or HTB. If no such repository exists, the change fails, but not if `epel-release` is installed: then the script logs this and continues. |
 | Package (Ubuntu) | Install `fail2ban`, `nftables` and `python3-systemd` | Not installed. |
 | Jail | Write `jail.local`, mode `0644`, with a `.bak` copy of the old file | `FAIL` or `WARN`. |
 | Service | `fail2ban-client -t`, `systemctl enable fail2ban`, `systemctl restart fail2ban`. The unit must be active after 3 seconds. | `FAIL`. |

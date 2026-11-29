@@ -28,7 +28,7 @@
 #   <file>.<yyyy-MM-dd_HH-mm-ss>.bak
 # - The script never reboots the server. If a change is done but a reboot is necessary
 #   to apply it, the script tells you ("done, a reboot is necessary").
-# - Step 4 does not change the SSH server if the admin user has no SSH key,
+# - Step 4 does not change the SSH server if the admin user has no SSH key that sshd can use,
 #   no password or is not in the group for sudo. It also does not change the SSH
 #   server if /etc/ssh/sshd_config has no line 'Include /etc/ssh/sshd_config.d/*.conf'.
 # - Some items stay manual work, for example the SSH key on your computer.
@@ -119,22 +119,24 @@ install_cmd() { pick "dnf -y install $*" "apt-get -y install $*"; }
 
 # backup_file <file>: keep a copy of the file before a change.
 backup_file() {
+  local bak
   [[ -e "$1" ]] || return 0
-  cp -p "$1" "$1.$(utc_stamp).bak"
-  log "Wrote a copy of $1: $1.$(utc_stamp).bak"
+  bak="$1.$(utc_stamp).bak"
+  cp -p "$1" "$bak" || { log "The script cannot write the copy ${bak}. The file $1 did not change."; return 1; }
+  log "Wrote a copy of $1: ${bak}"
 }
 
 # write_file <file> <mode> <content>: write the file if its content is different.
 write_file() {
   local file="$1" mode="$2" content="$3"
   if [[ -f "$file" && "$(cat "$file")" == "$content" ]]; then
-    chmod "$mode" "$file"
+    chmod "$mode" "$file" || return 1
     log "The file ${file} has the correct content."
     return 0
   fi
-  backup_file "$file"
+  backup_file "$file" || return 1
   (umask 077; printf '%s\n' "$content" > "$file") || return 1
-  chmod "$mode" "$file"
+  chmod "$mode" "$file" || return 1
   log "Wrote ${file}."
 }
 
@@ -173,6 +175,34 @@ detect_virt() {
 # port of --ssh-port.
 ssh_ports_wanted() {
   { if have sshd; then sshd_ports; fi; ((SSH_PORT_SET)) && echo "$SSH_PORT"; } | awk '!seen[$0]++'
+}
+
+# sshd_dump_ok: true if sshd is not installed, or if 'sshd -T' operates. If 'sshd -T' stops
+# with an error, sshd_ports gives only the port 22, and the real ports are not known.
+# A change that can close an SSH port must not use that value. Logs the problem.
+sshd_dump_ok() {
+  have sshd || return 0
+  if ! sshd -T >/dev/null 2>&1; then
+    if [[ "$OS_FAMILY" == ubuntu && ! -d /run/sshd ]]; then
+      log "'sshd -T' stopped with an error because the directory /run/sshd is missing. The script cannot find the SSH ports. Run: mkdir -p /run/sshd. Then run the script again."
+    else
+      log "'sshd -T' stopped with an error. The script cannot find the SSH ports. Correct the SSH configuration first (sshd -t)."
+    fi
+    return 1
+  fi
+}
+
+# ssh_rules_ok: true if the rules of the firewall permit SSH on each port of ssh_ports_wanted.
+# Logs the problem and returns 1 if a port is not permitted or if 'sshd -T' stops with an error.
+ssh_rules_ok() {
+  local p
+  sshd_dump_ok || return 1
+  for p in $(ssh_ports_wanted); do
+    if ! firewall_port_allowed "$p"; then
+      log "The rules do not permit SSH on the port ${p}."
+      return 1
+    fi
+  done
 }
 
 # is_desktop: Fedora with a desktop (Fedora Workstation, or a display manager is enabled).
@@ -496,7 +526,7 @@ fix_ssh_dir() {
 
 step_3() {
   STEP=3
-  local members home perms hint
+  local members home perms hint hperm
   if have sudo; then
     pass "The command sudo is installed."
   else
@@ -554,6 +584,17 @@ step_3() {
       want_fix "Set the owner ${ADMIN_USER} and the modes 0700 and 0600 on ${home}/.ssh" fix_ssh_dir "$ADMIN_USER"
     fi
   fi
+  # StrictModes of sshd: the group and other users must not write to the home directory.
+  if [[ -d "$home" ]]; then
+    hperm="$(stat -L -c '%a' "$home")"
+    if (( 8#$hperm & 8#022 )); then
+      warn "The group or other users can write to ${home} (mode ${hperm}). sshd refuses the SSH key of ${ADMIN_USER} (StrictModes)."
+      fix_hint "chmod go-w ${home}"
+      want_fix "Remove the write permission of the group and other users from ${home}" chmod go-w "$home"
+    else
+      pass "The group and other users cannot write to ${home} (mode ${hperm})."
+    fi
+  fi
   info "Make sure that ${ADMIN_USER} can log in with the key and can use sudo. The script cannot do this test."
   fix_hint "On your computer: ssh -o PasswordAuthentication=no ${ADMIN_USER}@<server>, then: sudo -v"
 }
@@ -565,18 +606,62 @@ SSHD_DUMP=""
 # The keys of sshd -T can be in mixed case (OpenSSH 10.5). k is in lower case.
 sshd_value() { awk -v k="$1" 'tolower($1) == k {print $2; exit}' <<<"$SSHD_DUMP"; }
 
+# sshd_port_elsewhere: true if a file of the SSH server that is not SSHD_CONF has a Port line.
+# If no file has a Port line, sshd uses the port 22.
+sshd_port_elsewhere() {
+  local f
+  for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
+    [[ -f "$f" && "$f" != "$SSHD_CONF" ]] || continue
+    grep -Eiq '^[[:space:]]*Port[[:space:]]' "$f" && return 0
+  done
+  return 1
+}
+
+# conf_ports <content>: the ports of the Port lines in the content of SSHD_CONF, one on each line.
+conf_ports() { awk 'tolower($1) == "port" {print $2}' <<<"$1"; }
+
+# effective_ports <content>: the ports that sshd uses for SSHD_CONF with this content.
+# No Port line here and in the other files: sshd uses the port 22.
+effective_ports() {
+  local ports
+  ports="$(conf_ports "$1")"
+  if [[ -z "$ports" ]] && ! sshd_port_elsewhere; then ports=22; fi
+  printf '%s\n' "$ports"
+}
+
+# listen_ports <content>: the ports that sshd opens for SSHD_CONF with this content.
+# The Port lines of all files add up. No Port line in any file: sshd uses the port 22.
+listen_ports() {
+  local f ports
+  ports="$(conf_ports "$1")"
+  for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
+    [[ -f "$f" && "$f" != "$SSHD_CONF" ]] || continue
+    ports+=$'\n'"$(awk 'tolower($1) == "port" {print $2}' "$f")"
+  done
+  ports="$(awk 'NF && !seen[$0]++' <<<"$ports")"
+  [[ -n "$ports" ]] || ports=22
+  printf '%s\n' "$ports"
+}
+
 # sshd_conf_content: the content of SSHD_CONF. The users in AllowUsers are the admin user and
-# the users of the file now. The port is --ssh-port. Without --ssh-port, the Port lines of
-# the file now stay.
+# the users of the file now. Without --ssh-port, the Port lines of the file now stay.
+# With --ssh-port 22, the script removes the Port lines.
+# With a different --ssh-port: if the file has a Port line for the port, the Port lines stay.
+# If not (a move to the new port), the script adds the port and keeps the ports of the file.
+# If the file has no Port line and no other file has one, the script also keeps 'Port 22'.
+# Thus the SSH session stays possible on the old port. Remove the old port yourself after
+# a login on the new port operates (chapter 01, step 4).
 sshd_conf_content() {
-  local users ports=""
+  local users ports="" old=""
   users="$( { echo "$ADMIN_USER"
               [[ -f "$SSHD_CONF" ]] && awk 'tolower($1) == "allowusers" {for (i = 2; i <= NF; i++) print $i}' "$SSHD_CONF"
             } | awk 'NF && !seen[$0]++' | paste -sd ' ' -)"
-  if ((SSH_PORT_SET)); then
-    [[ "$SSH_PORT" == 22 ]] || ports="$SSH_PORT"
-  elif [[ -f "$SSHD_CONF" ]]; then
-    ports="$(awk 'tolower($1) == "port" {print $2}' "$SSHD_CONF")"
+  [[ -f "$SSHD_CONF" ]] && old="$(cat "$SSHD_CONF")"
+  ports="$(conf_ports "$old")"
+  if ((SSH_PORT_SET)) && [[ "$SSH_PORT" == 22 ]]; then
+    ports=""
+  elif ((SSH_PORT_SET)) && ! grep -qx "$SSH_PORT" <<<"$ports"; then
+    ports="$(effective_ports "$old")"$'\n'"${SSH_PORT}"
   fi
   printf '%s\n' "PermitRootLogin no" "PasswordAuthentication no" "KbdInteractiveAuthentication no" \
     "MaxAuthTries 4" "AllowUsers ${users}"
@@ -594,11 +679,14 @@ sshd_has_include() {
 # files in /etc/ssh/sshd_config.d/ and changes which values sshd uses first.
 # 'sshd -t' does not find that problem. The admin must examine these files first.
 ssh_change_refused() {
+  local problem=""
   if ! sshd_has_include; then
     echo "/etc/ssh/sshd_config does not read /etc/ssh/sshd_config.d/*.conf. Without this line, ${SSHD_CONF} has no effect. Add the line 'Include /etc/ssh/sshd_config.d/*.conf' yourself (manual work)."
   elif [[ -z "$ADMIN_USER" ]]; then echo "No admin user is given. Use --admin-user <name>."
   elif ! user_exists "$ADMIN_USER"; then echo "The user ${ADMIN_USER} does not exist. Do step 3 first."
-  elif ! user_has_key "$ADMIN_USER"; then echo "The user ${ADMIN_USER} has no SSH key in ~/.ssh/authorized_keys. Do step 3 first."
+  elif ! problem="$(user_key_problem "$ADMIN_USER")"; then echo "${problem} Do step 3 first."
+  elif [[ "$(stat -c '%a' "$(user_home "$ADMIN_USER")/.ssh" 2>/dev/null || true)" != 700 ]]; then
+    echo "The mode of ~/.ssh of ${ADMIN_USER} is not 0700. Do step 3 first."
   elif ! user_in_admin_group "$ADMIN_USER"; then echo "The user ${ADMIN_USER} is not in the group ${ADMIN_GROUP}. Do step 3 first."
   elif [[ "$(user_password_state "$ADMIN_USER")" != set ]]; then echo "The user ${ADMIN_USER} has no password. sudo asks for it. Do step 3 first."
   fi
@@ -623,24 +711,91 @@ reload_sshd() {
   fi
 }
 
+# ssh_port_ready <port>: true if sshd can open the port and the firewall permits it.
+# SELinux on (RHEL family): the port must have the type ssh_port_t (not necessary for 22).
+# Firewall active: the rules must permit the port. Logs the problem.
+ssh_port_ready() {
+  local p="$1"
+  if [[ "$p" != 22 && "$OS_FAMILY" == rhel ]] && selinux_on && ! ssh_port_labeled "$p"; then
+    log "The port ${p} does not have the SELinux type ssh_port_t. sshd cannot open it."
+    return 1
+  fi
+  if fw_active && ! firewall_port_allowed "$p"; then
+    log "The firewall $(pick firewalld ufw) is active, and its rules do not permit the port ${p}/tcp."
+    return 1
+  fi
+}
+
+# restore_sshd_conf <copy> <had file: 0|1>: put back SSHD_CONF after a failed change.
+restore_sshd_conf() {
+  local bak="$1" had="$2"
+  if [[ -n "$bak" ]]; then
+    if mv -f "$bak" "$SSHD_CONF"; then
+      log "The script put back the old file ${SSHD_CONF}."
+      return 0
+    fi
+  elif ((had == 0)); then
+    if rm -f "$SSHD_CONF"; then
+      log "The script removed the new file ${SSHD_CONF}."
+      return 0
+    fi
+  else
+    return 0
+  fi
+  local cmd="rm -f ${SSHD_CONF}"
+  [[ -z "$bak" ]] || cmd="mv -f ${bak} ${SSHD_CONF}"
+  log "ERROR: the script cannot put back the old file ${SSHD_CONF}. Do not close the SSH session." >&2
+  log "ERROR: do this now: ${cmd} && sshd -t" >&2
+  return 1
+}
+
 fix_sshd_conf() {
-  local content old="" bak="" port_changed=no
+  local content old="" bak="" had=0 port_changed=no reason p old_eff new_eff
+  # Examine the conditions again: the changes before this change can fail.
+  reason="$(ssh_change_refused)"
+  if [[ -n "$reason" ]]; then
+    log "The script does not change the SSH server. ${reason}"
+    return 1
+  fi
   content="$(sshd_conf_content)"
-  [[ -f "$SSHD_CONF" ]] && old="$(cat "$SSHD_CONF")"
-  [[ "$(grep '^Port ' <<<"$old" || true)" == "$(grep '^Port ' <<<"$content" || true)" ]] || port_changed=yes
-  if [[ -f "$SSHD_CONF" && "$old" != "$content" ]]; then
+  if [[ -f "$SSHD_CONF" ]]; then had=1; old="$(cat "$SSHD_CONF")"; fi
+  [[ "$(conf_ports "$old")" == "$(conf_ports "$content")" ]] || port_changed=yes
+  if [[ "$port_changed" == yes ]]; then
+    # Each port that sshd opens after the change, and not before, must be ready.
+    # If not, the SSH server can stop to accept connections.
+    old_eff="$(listen_ports "$old")"
+    new_eff="$(listen_ports "$content")"
+    for p in $new_eff; do
+      grep -qx "$p" <<<"$old_eff" && continue
+      if ! ssh_port_ready "$p"; then
+        log "The script does not write ${SSHD_CONF}. Do the SELinux change and the firewall change for the port ${p} first (step 4 and step 6). Then run the script again."
+        return 1
+      fi
+    done
+  fi
+  if ((had)) && [[ "$old" != "$content" ]]; then
     bak="${SSHD_CONF}.$(utc_stamp).bak"
-    cp -p "$SSHD_CONF" "$bak"
+    cp -p "$SSHD_CONF" "$bak" || { log "The script cannot write the copy ${bak}. ${SSHD_CONF} did not change."; return 1; }
     log "Wrote a copy of ${SSHD_CONF}: ${bak}"
   fi
-  (umask 077; printf '%s\n' "$content" > "$SSHD_CONF") || return 1
-  chmod 0600 "$SSHD_CONF"
-  log "Wrote ${SSHD_CONF}."
-  if [[ "$OS_FAMILY" == ubuntu && ! -d /run/sshd ]]; then mkdir -p /run/sshd; fi
-  if ! sshd -t; then
-    if [[ -n "$bak" ]]; then mv -f "$bak" "$SSHD_CONF"; elif [[ -z "$old" ]]; then rm -f "$SSHD_CONF"; fi
-    log "'sshd -t' found an error. The script put back the old file. The SSH server did not change."
+  if ! (umask 077; printf '%s\n' "$content" > "$SSHD_CONF") || ! chmod 0600 "$SSHD_CONF"; then
+    log "The script cannot write ${SSHD_CONF}."
+    restore_sshd_conf "$bak" "$had"
     return 1
+  fi
+  log "Wrote ${SSHD_CONF}."
+  if [[ "$OS_FAMILY" == ubuntu && ! -d /run/sshd ]] && ! mkdir -p /run/sshd; then
+    log "The script cannot make the directory /run/sshd."
+    restore_sshd_conf "$bak" "$had"
+    return 1
+  fi
+  if ! sshd -t; then
+    log "'sshd -t' found an error. The SSH server did not change."
+    restore_sshd_conf "$bak" "$had"
+    return 1
+  fi
+  if grep -qx 22 <<<"$(effective_ports "$content")" && ((SSH_PORT_SET)) && [[ "$SSH_PORT" != 22 ]]; then
+    log "sshd uses the port ${SSH_PORT} and also the port 22. Log in on the port ${SSH_PORT} from a new terminal. Then remove the line 'Port 22' from ${SSHD_CONF} yourself (chapter 01, step 4)."
   fi
   reload_sshd "$port_changed"
 }
@@ -705,7 +860,14 @@ step_4() {
       fail "$u"; ok=0
     fi
     if ((SSH_PORT_SET)); then
-      if [[ " $(sshd_ports | paste -sd ' ' -) " == *" ${SSH_PORT} "* ]]; then pass "sshd uses the port ${SSH_PORT}."
+      if [[ " $(sshd_ports | paste -sd ' ' -) " == *" ${SSH_PORT} "* ]]; then
+        pass "sshd uses the port ${SSH_PORT}."
+        # After a move to a new port, the script keeps the old port (for example 22).
+        v="$(sshd_ports | grep -vx "$SSH_PORT" | paste -sd ' ' - || true)"
+        if [[ -n "$v" ]]; then
+          info "sshd also uses these ports: ${v}. Remove them only after a login on the port ${SSH_PORT} operates."
+          fix_hint "Manual work: log in with 'ssh -p ${SSH_PORT}' from a new terminal. Then remove the lines 'Port ${v// /, Port }' from ${SSHD_CONF} (or from the file that has them), and run: sshd -t && systemctl reload ${SSH_UNIT} (chapter 01, step 4)."
+        fi
       else fail "sshd does not use the port ${SSH_PORT} (ports: $(sshd_ports | paste -sd ' ' -))."; ok=0; fi
     fi
     ((ok)) || fix_hint "Write ${SSHD_CONF} (chapter 01, step 4), then: sshd -t && systemctl reload ${SSH_UNIT}"
@@ -756,8 +918,9 @@ step_4() {
       log "Step 4: the script does not change the SSH server. ${reason}"
       return 0
     fi
-    if ((SSH_PORT_SET)) && [[ "$SSH_PORT" != 22 ]]; then
-      if [[ "$OS_FAMILY" == rhel ]] && selinux_on && ! ssh_port_labeled "$SSH_PORT"; then
+    # fix_sshd_conf does not write a new port if these changes are not done.
+    if ((SSH_PORT_SET)); then
+      if [[ "$SSH_PORT" != 22 && "$OS_FAMILY" == rhel ]] && selinux_on && ! ssh_port_labeled "$SSH_PORT"; then
         want_fix "Give the port ${SSH_PORT} the SELinux type ssh_port_t (semanage)" fix_ssh_port_label "$SSH_PORT"
       fi
       if fw_active && ! firewall_port_allowed "$SSH_PORT"; then
@@ -842,13 +1005,10 @@ fw_allow_port() {
 }
 
 fw_enable() {
-  local p
-  for p in $(ssh_ports_wanted); do
-    if ! firewall_port_allowed "$p"; then
-      log "The rules do not permit SSH on the port ${p}. The script does not start the firewall."
-      return 1
-    fi
-  done
+  if ! ssh_rules_ok; then
+    log "The script does not start the firewall."
+    return 1
+  fi
   if [[ "$OS_FAMILY" == rhel ]]; then
     enable_now firewalld
   else
@@ -859,14 +1019,14 @@ fw_enable() {
 fw_remove_cockpit() {
   local zone services
   if firewall-cmd --state >/dev/null 2>&1; then
-    zone="$(firewall-cmd --get-default-zone)"
-    services="$(firewall-cmd --permanent --zone="$zone" --list-services)"
+    zone="$(firewall-cmd --get-default-zone)" || return 1
+    services="$(firewall-cmd --permanent --zone="$zone" --list-services)" || return 1
     [[ " ${services} " == *" cockpit "* ]] || return 0
     firewall-cmd --permanent --zone="$zone" --remove-service=cockpit || return 1
     firewall-cmd --reload
   else
-    zone="$(firewall-offline-cmd --get-default-zone)"
-    services="$(firewall-offline-cmd --zone="$zone" --list-services)"
+    zone="$(firewall-offline-cmd --get-default-zone)" || return 1
+    services="$(firewall-offline-cmd --zone="$zone" --list-services)" || return 1
     [[ " ${services} " == *" cockpit "* ]] || return 0
     firewall-offline-cmd --zone="$zone" --remove-service-from-zone=cockpit
   fi
@@ -875,6 +1035,10 @@ fw_remove_cockpit() {
 # fw_set_zone <zone>: permit SSH in the zone, then make it the default zone of firewalld.
 fw_set_zone() {
   local z="$1" p cmd=(firewall-offline-cmd)
+  if ! sshd_dump_ok; then
+    log "The script does not change the default zone."
+    return 1
+  fi
   firewall-cmd --state >/dev/null 2>&1 && cmd=(firewall-cmd --permanent)
   for p in $(ssh_ports_wanted); do
     if [[ "$p" == 22 ]]; then "${cmd[@]}" --zone="$z" --add-service=ssh || return 1
@@ -888,12 +1052,34 @@ fw_set_zone() {
   fi
 }
 
-fw_ufw_defaults() { ufw default deny incoming && ufw default allow outgoing; }
-fw_ufw_ipv6() { sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw; }
+# fw_ufw_defaults: deny incoming, allow outgoing. If ufw is active, the new default applies
+# at once. Thus the script first makes sure that the rules permit each SSH port.
+fw_ufw_defaults() {
+  if fw_active && ! ssh_rules_ok; then
+    log "ufw is active. The script does not set the default 'deny incoming'."
+    return 1
+  fi
+  ufw default deny incoming && ufw default allow outgoing
+}
+
+# fw_ufw_ipv6: set IPV6=yes in /etc/default/ufw. If the file has no line IPV6=, add the line.
+fw_ufw_ipv6() {
+  local f=/etc/default/ufw
+  [[ -f "$f" ]] || { log "The file ${f} does not exist."; return 1; }
+  backup_file "$f" || return 1
+  if grep -q '^IPV6=' "$f"; then
+    sed -i 's/^IPV6=.*/IPV6=yes/' "$f" || return 1
+  else
+    printf 'IPV6=yes\n' >> "$f" || return 1
+  fi
+  grep -qx 'IPV6=yes' "$f" || { log "The file ${f} does not contain the line IPV6=yes after the change."; return 1; }
+  # An active ufw applies the change after a reload.
+  if fw_active; then ufw reload || return 1; fi
+}
 
 step_6() {
   STEP=6
-  local p installed=1 services="" zone="" in_pol="" out_pol="" ports="" ranges=""
+  local p installed=1 services="" zone="" in_pol="" out_pol="" ports="" ranges="" ufw_defaults=0
   if [[ "$OS_FAMILY" == rhel ]]; then
     if ! have firewall-cmd; then
       installed=0
@@ -924,7 +1110,7 @@ step_6() {
     else
       fail "The default of ufw is not: deny (incoming), allow (outgoing)."
       fix_hint "ufw default deny incoming && ufw default allow outgoing"
-      want_fix "Set the default of ufw: deny incoming, allow outgoing" fw_ufw_defaults
+      ufw_defaults=1
     fi
   fi
   have sshd || ((SSH_PORT_SET)) || info "sshd is not installed. The script does not examine the firewall rules for SSH."
@@ -941,6 +1127,8 @@ step_6() {
       want_fix "Permit SSH on the port ${p} in the firewall" fw_allow_port "$p"
     fi
   done
+  # The changes of the SSH rules come first. fw_ufw_defaults examines them before the change.
+  ((ufw_defaults == 0)) || want_fix "Set the default of ufw: deny incoming, allow outgoing" fw_ufw_defaults
   if fw_active; then
     pass "The firewall $(pick firewalld ufw) is active."
   else
@@ -1058,7 +1246,7 @@ fix_dnf_automatic_conf() {
     log "Wrote ${f}: a copy of ${DNF5_AUTOMATIC_DEFAULT}."
   fi
   [[ -f "$f" ]] || { log "The file ${f} does not exist. Install the package $(dnf_automatic_pkg)."; return 1; }
-  backup_file "$f"
+  backup_file "$f" || return 1
   sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
          -e 's/^apply_updates *=.*/apply_updates = yes/' "$f" || return 1
   if ! grep -qE '^upgrade_type *= *security' "$f" || ! grep -qE '^apply_updates *= *yes' "$f"; then
@@ -1159,12 +1347,12 @@ step_8() {
 # ---------------------------------------------------------------- step 9
 fix_selinux_enforcing() {
   setenforce 1 || return 1
-  backup_file /etc/selinux/config
+  backup_file /etc/selinux/config || return 1
   sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
 }
 
 fix_selinux_config() {
-  backup_file /etc/selinux/config
+  backup_file /etc/selinux/config || return 1
   sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
 }
 
@@ -1178,7 +1366,7 @@ fix_selinux_cmdline() {
 fix_selinux_from_disabled() {
   pkg_install selinux-policy-targeted policycoreutils grubby || return 1
   if [[ -f /etc/selinux/config ]]; then
-    backup_file /etc/selinux/config
+    backup_file /etc/selinux/config || return 1
     sed -i 's/^SELINUX=.*/SELINUX=permissive/' /etc/selinux/config || return 1
   fi
   grep -q '^SELINUX=permissive' /etc/selinux/config 2>/dev/null \
@@ -1188,6 +1376,27 @@ fix_selinux_from_disabled() {
   need_reboot "SELinux starts at the subsequent boot. Run: systemctl reboot. The relabel can take some minutes. Then run the script again."
 }
 
+# grub_selinux_args: the arguments selinux= and enforcing= of the default boot entry (grubby).
+# The fixes above remove them. /proc/cmdline shows the change only after a reboot.
+# Returns 1 if grubby cannot show the default boot entry: then the arguments are not known.
+grub_selinux_args() {
+  local info
+  info="$(grubby --info=DEFAULT 2>/dev/null)" || return 1
+  sed -n 's/^args=//p' <<<"$info" | grep -Eo '(selinux|enforcing)=[0-9]' | paste -sd ' ' - || true
+}
+
+# selinux_boot_pending: true if fix_selinux_from_disabled is done and only a reboot is necessary:
+# /.autorelabel exists, /etc/selinux/config has SELINUX=permissive or enforcing, and the
+# default boot entry has no argument selinux= or enforcing=.
+selinux_boot_pending() {
+  local cfg args
+  [[ -e /.autorelabel ]] && have grubby || return 1
+  cfg="$(sed -n 's/^SELINUX=//p' /etc/selinux/config 2>/dev/null | sed -n 1p || true)"
+  [[ "$cfg" == permissive || "$cfg" == enforcing ]] || return 1
+  args="$(grub_selinux_args)" || return 1
+  [[ -z "$args" ]]
+}
+
 fix_apparmor() {
   pkg_installed apparmor || pkg_install apparmor || return 1
   enable_now apparmor
@@ -1195,7 +1404,7 @@ fix_apparmor() {
 
 step_9() {
   STEP=9
-  local mode cfg cmd aa_ok=0
+  local mode cfg cmd gargs="" aa_ok=0
   if ((IN_CONTAINER)); then
     info "The script runs in a container. SELinux and AppArmor are functions of the host kernel. The script does not examine them."
     return 0
@@ -1208,7 +1417,7 @@ step_9() {
       return 0
     fi
     mode="$(getenforce 2>/dev/null || true)"
-    cfg="$(sed -n 's/^SELINUX=//p' /etc/selinux/config 2>/dev/null | sed -n 1p)"
+    cfg="$(sed -n 's/^SELINUX=//p' /etc/selinux/config 2>/dev/null | sed -n 1p || true)"
     cmd="$(grep -Eo '(selinux|enforcing)=[0-9]' /proc/cmdline 2>/dev/null | paste -sd ' ' - || true)"
     case "$mode" in
       Enforcing) pass "SELinux is Enforcing." ;;
@@ -1217,6 +1426,11 @@ step_9() {
         fix_hint "setenforce 1 && sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config"
         want_fix "Set SELinux to enforcing now and for the subsequent boots. First examine the refused actions: journalctl -b | grep -i 'avc:.*denied'" fix_selinux_enforcing ;;
       *)
+        if selinux_boot_pending; then
+          warn "SELinux is ${mode:-unknown}. The changes for SELinux are done (/.autorelabel, SELINUX=${cfg}, no argument selinux= in the boot entry). A reboot is necessary."
+          fix_hint "systemctl reboot. The relabel can take some minutes. Then run the script again."
+          return 0
+        fi
         fail "SELinux is ${mode:-unknown}."
         fix_hint "Manual work: the procedure for 'Disabled' in chapter 01, step 9 (packages, SELINUX=permissive, grubby, /.autorelabel, reboot)."
         want_fix "Prepare SELinux for the first boot with labels (packages, SELINUX=permissive, grubby, /.autorelabel). Make a snapshot first" fix_selinux_from_disabled
@@ -1229,7 +1443,10 @@ step_9() {
       fix_hint "sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config"
       want_fix "Set SELINUX=enforcing in /etc/selinux/config" fix_selinux_config
     fi
-    if [[ -n "$cmd" ]]; then
+    if [[ -n "$cmd" ]] && have grubby && gargs="$(grub_selinux_args)" && [[ -z "$gargs" ]]; then
+      warn "The kernel command line has: ${cmd}. The default boot entry does not have these arguments. A reboot is necessary."
+      fix_hint "systemctl reboot"
+    elif [[ -n "$cmd" ]]; then
       fail "The kernel command line has: ${cmd}."
       fix_hint "grubby --update-kernel ALL --remove-args selinux && grubby --update-kernel ALL --remove-args enforcing"
       want_fix "Remove the arguments selinux and enforcing from the kernel command line (grubby)" fix_selinux_cmdline
@@ -1284,10 +1501,15 @@ fix_swapfile() {
   install -m 0600 /dev/null /swapfile || return 1
   dd if=/dev/zero of=/swapfile bs=1M count=2048 conv=notrunc status=progress || return 1
   mkswap /swapfile || return 1
+  # SELinux: the file must have the label swapfile_t, else swapon fails.
+  if selinux_on && have restorecon; then restorecon /swapfile || return 1; fi
   swapon /swapfile || return 1
   if ! grep -qE '^[[:space:]]*/swapfile[[:space:]]' /etc/fstab 2>/dev/null; then
-    backup_file /etc/fstab
-    printf '/swapfile  none  swap  sw  0  0\n' >> /etc/fstab
+    backup_file /etc/fstab || return 1
+    # Add a newline first if the last line of the file has no newline.
+    if [[ -s /etc/fstab && -n "$(tail -c 1 /etc/fstab)" ]]; then printf '\n' >> /etc/fstab || return 1; fi
+    printf '/swapfile  none  swap  sw  0  0\n' >> /etc/fstab || return 1
+    log "Added the line for /swapfile to /etc/fstab."
   fi
 }
 
@@ -1299,25 +1521,45 @@ SHM_LINE='tmpfs  /dev/shm  tmpfs  rw,nosuid,nodev,noexec,relatime               
 fstab_opts() {
   awk -v mp="$1" '$0 !~ /^[[:space:]]*#/ && $2 == mp {line = $3 " " $4} END {if (line != "") print line}' /etc/fstab 2>/dev/null || true
 }
-opts_ok() { local o=",${1#* },"; [[ "${1%% *}" == tmpfs && "$o" == *,nosuid,* && "$o" == *,nodev,* && "$o" == *,noexec,* ]]; }
+# has_opts "<type> <options>": the options have nosuid, nodev and noexec (all types).
+has_opts() { local o=",${1#* },"; [[ "$o" == *,nosuid,* && "$o" == *,nodev,* && "$o" == *,noexec,* ]]; }
+# opts_ok "<type> <options>": a tmpfs mount with nosuid, nodev and noexec.
+opts_ok() { [[ "${1%% *}" == tmpfs ]] && has_opts "$1"; }
+# fstab_other_type <mount point>: the types of the lines in /etc/fstab for the mount point
+# that are not tmpfs (for example a disk partition). Empty if there is no such line.
+fstab_other_type() {
+  awk -v mp="$1" '$0 !~ /^[[:space:]]*#/ && $2 == mp && $3 != "tmpfs" {print $3}' /etc/fstab 2>/dev/null | sort -u | paste -sd ' ' - || true
+}
 
 # fix_fstab <mount point> <line>: put the line in /etc/fstab in the place of the lines for the
 # mount point. If 'findmnt --verify' finds an error, put back the old file.
+# The function does not remove a line that is not tmpfs (for example a disk partition).
 fix_fstab() {
-  local mp="$1" line="$2" f=/etc/fstab bak="" tmp
+  local mp="$1" line="$2" f=/etc/fstab bak="" tmp other
+  other="$(fstab_other_type "$mp")"
+  if [[ -n "$other" ]]; then
+    log "${f} has a line for ${mp} of the type ${other}, not tmpfs. The script does not remove it. Add nosuid,nodev,noexec to the options of that line."
+    return 1
+  fi
   if [[ -f "$f" ]]; then
     bak="${f}.$(utc_stamp).bak"
-    cp -p "$f" "$bak"
+    cp -p "$f" "$bak" || return 1
     log "Wrote a copy of ${f}: ${bak}"
   fi
-  tmp="$(mktemp /etc/.fstab.XXXXXX)"
-  if [[ -f "$f" ]]; then awk -v mp="$mp" '$0 ~ /^[[:space:]]*#/ || $2 != mp' "$f" > "$tmp"; fi
-  printf '%s\n' "$line" >> "$tmp"
-  chmod 0644 "$tmp"
-  mv -f "$tmp" "$f"
+  tmp="$(mktemp /etc/.fstab.XXXXXX)" || return 1
+  if [[ -f "$f" ]]; then
+    awk -v mp="$mp" '$0 ~ /^[[:space:]]*#/ || $2 != mp' "$f" > "$tmp" || { rm -f "$tmp"; return 1; }
+  fi
+  printf '%s\n' "$line" >> "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
   if have restorecon; then restorecon "$f" || true; fi
   if ! findmnt --verify; then
-    if [[ -n "$bak" ]]; then mv -f "$bak" "$f"; else rm -f "$f"; fi
+    if [[ -n "$bak" ]]; then
+      mv -f "$bak" "$f" || { log "'findmnt --verify' found an error, and the script cannot put back the old ${f}. Copy ${bak} to ${f} yourself."; return 1; }
+    else
+      rm -f "$f" || { log "'findmnt --verify' found an error, and the script cannot remove the new ${f}. Remove it yourself."; return 1; }
+    fi
     log "'findmnt --verify' found an error. The script put back the old /etc/fstab."
     return 1
   fi
@@ -1353,7 +1595,7 @@ fix_tmp() {
 
 step_10() {
   STEP=10
-  local mem swaps mp now fst
+  local mem swaps mp now fst other
   if grep -qx 'Storage=persistent' "$JOURNAL_CONF" 2>/dev/null && [[ -d /var/log/journal ]]; then
     pass "The journal is persistent (${JOURNAL_CONF} and /var/log/journal)."
   else
@@ -1383,9 +1625,13 @@ step_10() {
   for mp in /tmp /dev/shm; do
     now="$(findmnt -n -o FSTYPE,OPTIONS "$mp" 2>/dev/null | sed -n 1p || true)"
     fst="$(fstab_opts "$mp")"
+    other="$(fstab_other_type "$mp")"
     if [[ -n "$now" ]] && opts_ok "$now"; then
       pass "${mp} is a tmpfs mount with nosuid, nodev and noexec."
-    elif [[ -n "$fst" ]] && opts_ok "$fst"; then
+    elif [[ -n "$now" && "${now%% *}" != tmpfs ]] && has_opts "$now"; then
+      # A separate partition with the three options is correct for CIS.
+      pass "${mp} is a separate partition (${now%% *}) with nosuid, nodev and noexec."
+    elif [[ -n "$fst" ]] && opts_ok "$fst" && [[ -z "$other" ]]; then
       if [[ "$mp" == /tmp ]]; then
         warn "/etc/fstab has the correct line for /tmp, but the mount is not active yet."
         if [[ "${now%% *}" == tmpfs ]]; then
@@ -1398,6 +1644,16 @@ step_10() {
         warn "/etc/fstab has the correct line for /dev/shm, but the mount does not use it yet."
         fix_hint "systemctl daemon-reload && mount -o remount /dev/shm"
         want_fix "Apply the options to /dev/shm (mount -o remount /dev/shm)" mount -o remount /dev/shm
+      fi
+    elif [[ -n "$other" || ( -n "$now" && "${now%% *}" != tmpfs ) ]]; then
+      # A separate partition (an active mount or a line in /etc/fstab that is not tmpfs).
+      # The script does not change it: it does not remove a line of a partition.
+      if [[ -n "$fst" && "${fst%% *}" != tmpfs ]] && has_opts "$fst"; then
+        warn "/etc/fstab has a line for the partition ${mp} (${fst%% *}) with nosuid, nodev and noexec, but the mount does not use it yet (now: ${now:-no mount})."
+        fix_hint "systemctl daemon-reload && mount -o remount ${mp} (or: systemctl reboot)"
+      else
+        fail "${mp} is a separate partition (${other:-${now%% *}}) without nosuid, nodev and noexec (now: ${now:-no mount})."
+        fix_hint "Manual work: add nosuid,nodev,noexec to the options of the line for ${mp} in /etc/fstab. Then: findmnt --verify && systemctl daemon-reload && mount -o remount ${mp}"
       fi
     else
       fail "${mp} is not a tmpfs mount with nosuid, nodev and noexec (now: ${now:-no mount})."
@@ -1414,9 +1670,62 @@ step_10() {
 
 # ---------------------------------------------------------------- step 11
 JAIL_LOCAL=/etc/fail2ban/jail.local
+# jail_content: the content of jail.local. The line "port =" has the ports of the SSH server
+# (ssh_ports_wanted: the ports of sshd now and the port of --ssh-port), if they are not only 22.
 jail_content() {
+  local ports
+  ports="$(ssh_ports_wanted | sort -n -u | paste -sd ',' - || true)"
   printf '%s\n' "[DEFAULT]" "bantime = 1h" "findtime = 10m" "maxretry = 5" "" "[sshd]" "enabled = true" "backend = systemd"
-  if ((SSH_PORT_SET)) && [[ "$SSH_PORT" != 22 ]]; then printf 'port = %s\n' "$SSH_PORT"; fi
+  if [[ -n "$ports" && "$ports" != 22 ]]; then printf 'port = %s\n' "$ports"; fi
+}
+
+# epel_url: the package epel-release for RHEL (RHEL has no package epel-release in its repositories).
+epel_url() { printf 'https://dl.fedoraproject.org/pub/epel/epel-release-latest-%s.noarch.rpm' "$OS_MAJOR"; }
+# crb_repo: the repository CodeReady Builder of RHEL. EPEL needs it.
+crb_repo() { printf 'codeready-builder-for-rhel-%s-%s-rpms' "$OS_MAJOR" "$(uname -m)"; }
+epel_hint() {
+  if [[ "$OS_ID" == rhel ]]; then
+    printf 'subscription-manager repos --enable %s && dnf -y install %s && dnf -y install fail2ban' "$(crb_repo)" "$(epel_url)"
+  else
+    printf 'dnf -y install epel-release && dnf -y install fail2ban'
+  fi
+}
+
+# fix_epel: install the repository EPEL. AlmaLinux and Rocky Linux have the package epel-release.
+# RHEL: enable CodeReady Builder, then install epel-release from the URL of the Fedora Project.
+# The CodeReady Builder repository has a different name on a cloud image with RHUI
+# (for example codeready-builder-for-rhel-9-rhui-rpms). If subscription-manager cannot
+# enable the repository, the script uses dnf: first the name of crb_repo, then each
+# repository codeready-builder*-rpms that is not debug, source, beta, EUS, E4S, AUS or HTB.
+fix_crb() {
+  local ids id
+  if have subscription-manager && subscription-manager repos --enable "$(crb_repo)"; then return 0; fi
+  ids="$(dnf -q repolist --all 2>/dev/null \
+    | awk '$1 ~ /^codeready-builder.*-rpms$/ && $1 !~ /(debug|source|beta|eus|e4s|aus|htb)/ {print $1}' || true)"
+  if grep -qx "$(crb_repo)" <<<"$ids"; then ids="$(crb_repo)"; fi
+  if [[ -z "$ids" ]]; then
+    log "The script cannot find the repository CodeReady Builder. Register the server with Red Hat (subscription-manager register), or ask the provider for the name of the repository."
+    return 1
+  fi
+  # On RHEL 9 and 10, 'dnf config-manager' is in the package dnf-plugins-core.
+  pkg_installed dnf-plugins-core || pkg_install dnf-plugins-core || return 1
+  for id in $ids; do
+    dnf config-manager --set-enabled "$id" || return 1
+    log "Enabled the repository ${id}."
+  done
+}
+
+fix_epel() {
+  if [[ "$OS_ID" == rhel ]]; then
+    if ! fix_crb; then
+      # A server that has EPEL already can often install fail2ban without CodeReady Builder.
+      pkg_installed epel-release || return 1
+      log "The script did not enable CodeReady Builder. EPEL is installed. The script continues."
+    fi
+    pkg_installed epel-release || pkg_install "$(epel_url)" || return 1
+  else
+    pkg_installed epel-release || pkg_install epel-release || return 1
+  fi
 }
 
 fix_fail2ban_install() {
@@ -1424,7 +1733,7 @@ fix_fail2ban_install() {
     # Fedora has fail2ban in its repositories. fail2ban-firewalld sets banaction = firewallcmd-rich-rules.
     pkg_install fail2ban
   elif [[ "$OS_FAMILY" == rhel ]]; then
-    pkg_installed epel-release || pkg_install epel-release || return 1
+    fix_epel || return 1
     pkg_install fail2ban
   else
     # The script installs without the recommended packages. Thus it names nftables and
@@ -1453,8 +1762,12 @@ step_11() {
       fix_hint "dnf -y install fail2ban"
       want_fix "Install fail2ban" fix_fail2ban_install
     else
-      fix_hint "$(pick "dnf -y install epel-release && dnf -y install fail2ban" "apt-get -y install fail2ban")"
-      want_fix "Install fail2ban$(pick " (with the repository EPEL)" "")" fix_fail2ban_install
+      fix_hint "$(pick "$(epel_hint)" "apt-get -y install fail2ban")"
+      if [[ "$OS_ID" == rhel ]]; then
+        want_fix "Install fail2ban (with the repositories CodeReady Builder and EPEL)" fix_fail2ban_install
+      else
+        want_fix "Install fail2ban$(pick " (with the repository EPEL)" "")" fix_fail2ban_install
+      fi
     fi
   fi
   if [[ -f "$JAIL_LOCAL" && "$(cat "$JAIL_LOCAL")" == "$(jail_content)" ]]; then

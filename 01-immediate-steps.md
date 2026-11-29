@@ -93,7 +93,7 @@ The script sets a password with `passwd` only if you start it from a terminal.
    The script examines each step, and then it does the changes for the items that are not `PASS`. It asks for a confirmation (`y`) before each change. Without the answer `y`, it does not do the change. After all steps, it shows the report again.
 
    - Before the script replaces or extends a file, it keeps a copy: `<file>.<yyyy-MM-dd_HH-mm-ss>.bak`.
-   - Step 4 does not change the SSH server if you do not give `--admin-user`, or if the admin user does not exist, has no SSH key, is not in the group `wheel` or `sudo`, or has no password. If `sshd -t` finds an error in the new file, the script puts back the old file.
+   - Step 4 does not change the SSH server if you do not give `--admin-user`, or if the admin user does not exist, has no SSH key that `sshd` can use (see step 3), is not in the group `wheel` or `sudo`, or has no password. If `sshd -t` finds an error in the new file, the script puts back the old file.
    - Step 4 also does not change the SSH server if `/etc/ssh/sshd_config` has no line `Include /etc/ssh/sshd_config.d/*.conf`. Without this line, the file `01-hardening.conf` has no effect. The script does not add the line: the line also activates the other files in `/etc/ssh/sshd_config.d/`. Examine these files, then add the line yourself.
    - The script never reboots the server. If a change is done but only a reboot applies it, the script shows `done, a reboot is necessary`. At the end, it shows the number of these changes.
 
@@ -346,6 +346,9 @@ On your computer:
 
    On the RHEL family, also run `restorecon -R /home/<admin>/.ssh`.
 
+`sshd` refuses the key if other users can write to the home directory, to `~/.ssh` or to `authorized_keys` (the setting `StrictModes`). The owner of `~/.ssh` and `authorized_keys` must be the admin user. To remove the write permission of the group and other users from the home directory, run `chmod go-w /home/<admin>`.
+The script `server/immediate.sh` examines these modes. Step 4 of the script does not change the SSH server if a mode or an owner is not correct, or if `~/.ssh` does not have the mode `0700`.
+
 **WARNING:** Do the subsequent test before you start step 4. Step 4 stops the `root` login. If the admin user cannot log in or cannot use `sudo`, you have no access to the server.
 
 Make sure, on your computer, in a second terminal:
@@ -379,7 +382,7 @@ Thus the file name of this step must sort before these names. The name `01-harde
 After the remediation of [chapter 02](02-openscap-cis-l1.md#5-make-the-fix-script-and-read-it), the directory also has the files `00-complianceascode-hardening.conf` and `01-complianceascode-reinforce-os-defaults.conf`. These names sort before `01-hardening.conf`. This is not a problem: the remediation writes `PermitRootLogin no` and no line `AllowUsers`. Thus the values of this step stay in effect.
 The remediation removes the lines `PermitRootLogin` and `MaxAuthTries` from `01-hardening.conf` and writes the same values in `00-complianceascode-hardening.conf`. Do not delete that file. See [Undo an SSH drop-in file](03-workable-server.md#undo-an-ssh-drop-in-file).
 
-The script `server/immediate.sh` writes the same file `01-hardening.conf` with the mode `0600`. If the file already has a line `AllowUsers`, the script keeps these names and adds the admin user. If the file already has a line `Port` and you do not give `--ssh-port`, the script keeps that port. The script runs `sshd -t` before it loads the configuration. If `sshd -t` finds an error, the script puts back the old file. On Ubuntu, after a change of the port, the script also runs `systemctl daemon-reload` and `systemctl restart ssh.socket`, but only if the unit `ssh.socket` is enabled.
+The script `server/immediate.sh` writes the same file `01-hardening.conf` with the mode `0600`. If the file already has a line `AllowUsers`, the script keeps these names and adds the admin user. If the file already has a line `Port` and you do not give `--ssh-port`, the script keeps that port. The script runs `sshd -t` before it loads the configuration. If `sshd -t` finds an error, the script puts back the old file. If the script cannot put back the old file, it shows `ERROR` and the command that puts it back. Do not close the SSH session. Run that command. On Ubuntu, after a change of the port, the script also runs `systemctl daemon-reload` and `systemctl restart ssh.socket`, but only if the unit `ssh.socket` is enabled.
 
 All operating systems:
 
@@ -484,6 +487,10 @@ If you use a different port, use a port below `1024`. Only `root` can open such 
 
 With `--apply --ssh-port <port>`, the script does steps 1 to 4 of this procedure on the server. Step 4 of the script gives the port the SELinux type, opens the port in the firewall if the firewall is active, and then writes the line `Port`. Step 4 of the script does these changes only if an item of step 4 has the result `FAIL` and no condition stops the change of the SSH server. Refer to the conditions in the [Quick path](#quick-path). If the firewall is not active, step 6 of the script opens the port before it starts the firewall. The script keeps the rule for port `22`. It cannot open the port in the cloud firewall of the provider. Thus open the port in the cloud firewall before you start the script. Then do steps 5 and 6 of this procedure yourself.
 If the port is not below `1024`, the script shows `WARN`.
+
+The script does not write the new port if the port does not have the SELinux type (SELinux on), or if the firewall is active and does not permit the port. If you do not accept the change of the SELinux type or of the firewall, or if that change fails, the SSH server does not change.
+
+The script also keeps the port `22` in `01-hardening.conf`: it writes `Port 22` and `Port <port>`. Thus your session on port `22` stays possible if the new port does not operate. The script keeps the old port only if the file has no line `Port` and no other file of `sshd` has a line `Port`. If the file has other `Port` lines, the script keeps them. Step 4 of the report shows `INFO` while `sshd` also uses the old port. After step 5 of this procedure, remove the line `Port 22` from `01-hardening.conf`, then run `sshd -t` and load the configuration (step 4 of this procedure). Then do step 6. The script does not remove the old port.
 
 1. Open the new port in the firewall of the server and in the cloud firewall of the provider. If the firewall of the server is not active, do [step 6](#6-firewall) first.
 
@@ -637,6 +644,8 @@ Without a firewall, each service that listens on the server is open to the inter
 The cloud firewall (security group) of the provider is a second layer. It does not replace the firewall of the server.
 
 **WARNING:** Add the rule for SSH before you start the firewall. Without that rule, the firewall stops your SSH session. If SSH uses a different port, add that port.
+
+The script `server/immediate.sh` adds the SSH rules before the other changes of the firewall. It finds the SSH ports with `sshd -T`. It does not start the firewall or change the default zone if `sshd -T` stops with an error, or if a rule for an SSH port is missing. On Ubuntu, it also does not set `deny incoming` on an active `ufw` for these reasons.
 
 RHEL family (firewalld):
 
@@ -874,6 +883,8 @@ If the result is `Disabled`, do this procedure:
 
    The relabel can take some minutes. The server then reboots a second time automatically. You can see the progress in the console of the provider.
 
+   Before the reboot, the script `server/immediate.sh` shows `WARN` (a reboot is necessary), not `FAIL`, if steps 1 to 4 are done. The same applies after `grubby` removes the arguments from the kernel command line. Thus the necessary reboot does not change the exit code.
+
 6. After the boot, examine the mode and the refused actions:
 
    ```bash
@@ -992,11 +1003,15 @@ All operating systems:
    swapon /swapfile
    ```
 
+   On the RHEL family with SELinux, run `restorecon /swapfile` before `swapon`. The file must have the label `swapfile_t`.
+
 3. Add the swap file to `/etc/fstab`, so that it is active after a reboot:
 
    ```bash
    printf '/swapfile  none  swap  sw  0  0\n' >> /etc/fstab
    ```
+
+   If the last line of `/etc/fstab` has no newline, add a newline first. The script `server/immediate.sh` does this, and it keeps a `.bak` copy of `/etc/fstab`.
 
 Make sure:
 
@@ -1015,6 +1030,8 @@ The script `server/immediate.sh` does this procedure. If the server has no swap,
 
 All users can write to `/tmp` and `/dev/shm`. Attack programs often start from these directories. The options `nodev`, `nosuid` and `noexec` stop that.
 For CIS Level 1, `/tmp` and `/dev/shm` must be separate mounts with these three options.
+
+A separate disk partition for `/tmp` is also correct for CIS. Then do not replace its line in `/etc/fstab` with a `tmpfs` line. Add `nosuid,nodev,noexec` to the options of its own line, then run `findmnt --verify`, `systemctl daemon-reload` and `mount -o remount /tmp`. The script `server/immediate.sh` shows `PASS` for a partition with the three options. For a partition without them, it shows `FAIL` with manual work. It does not remove the line of a partition.
 
 **CAUTION:** With `noexec`, a program that executes a file from `/tmp` fails. Some install programs and some package scripts do this. For such a program, set a different directory for one command:
 
@@ -1080,12 +1097,22 @@ On AlmaLinux 9, AlmaLinux 10 and Ubuntu 26.04, systemd has its own unit `tmp.mou
 
 fail2ban reads the log of `sshd` and blocks an address after some failed logins. With a login by key only, a password attack cannot succeed. Thus fail2ban decreases the noise in the logs and the load on `sshd`. It is not a necessary protection.
 
-RHEL family (the package is in the EPEL repository):
+AlmaLinux and Rocky Linux (the package is in the EPEL repository):
 
 ```bash
 dnf -y install epel-release
 dnf -y install fail2ban
 ```
+
+RHEL has no package `epel-release` in its repositories. Enable CodeReady Builder, then install `epel-release` from the Fedora Project. The server must be registered with `subscription-manager`:
+
+```bash
+subscription-manager repos --enable "codeready-builder-for-rhel-$(rpm -E %rhel)-$(uname -m)-rpms"
+dnf -y install "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm"
+dnf -y install fail2ban
+```
+
+A RHEL image of a cloud provider with RHUI (pay as you go) is not registered. On such an image, the repository has a different name, for example `codeready-builder-for-rhel-9-rhui-rpms`. Find the name with `dnf repolist --all | grep codeready-builder` and enable it with `dnf config-manager --set-enabled <name>`. The script does this if `subscription-manager` cannot enable the repository.
 
 Ubuntu:
 
@@ -1114,9 +1141,9 @@ All operating systems:
    EOF
    ```
 
-   If SSH uses a different port, add the line `port = <port>` to the section `[sshd]`.
+   If SSH uses a different port, add the line `port = <port>` to the section `[sshd]`. For more than one port, put commas between them, for example `port = 22,2222`.
 
-   With `--only 11 --ssh-port <port>`, the script `server/immediate.sh` adds this line.
+   The script `server/immediate.sh` adds this line if `sshd -T` shows a port that is not 22, or with `--ssh-port <port>`. It uses all these ports.
 
 2. Test the configuration:
 
