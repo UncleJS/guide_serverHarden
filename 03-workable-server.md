@@ -93,6 +93,7 @@ The tailored profile has all rules of the profile, less the rules of the file `.
 | Ubuntu 24.04 | `xccdf_org.ssgproject.content_profile_cis_level1_server_customized` | 406 of 408 |
 
 The RHEL family has one file for versions 9 and 10. AlmaLinux 9 and 10 have the rule `grub2_password`. Thus one rule is not selected on each version.
+Rocky Linux and RHEL have the rule `grub2_password` too. Thus expect one rule that is not selected, and a number of rules near the number of AlmaLinux with the same major version.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -248,6 +249,10 @@ The rules without an automatic fix in the content 0.1.82, for the tailored profi
 | Number of rules | 23 | 24 | 33 |
 
 A new version of the content can add a fix or remove one. Always use the `IS MISSING` lines of your own fix script.
+
+Rocky Linux and RHEL are not in the table, because they were not tested. They are in the RHEL family, and this section applies to them.
+Their datastreams (`ssg-rl9-ds.xml`, `ssg-rhel9-ds.xml` and the files for version 10) come from the same rules as the datastreams of AlmaLinux.
+Thus expect the list of the AlmaLinux column with the same major version (9 or 10). Use the procedure of each group for all operating systems of the RHEL family.
 
 [↑ Back to TOC](#table-of-contents)
 
