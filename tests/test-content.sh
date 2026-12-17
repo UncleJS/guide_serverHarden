@@ -15,6 +15,7 @@
 # remediate.sh must stop with exit code 1 and the message "No CIS profile".
 # tailor-ids: an ID in tailoring/ubuntu.* that ubuntu2404 skips is a FAIL. An ID in
 # tailoring/rhel.* that alma9 and alma10 both skip is a FAIL (only if both are tested).
+# rocky10 and rhel10 show the IDs of tailoring/rhel.* that their datastream does not have.
 # The containers have network access: scan.sh installs the OpenSCAP packages, and on
 # Ubuntu 24.04 it downloads the SCAP Security Guide zip file (183 MB) from github.com.
 # The download occurs one time for each test run of ubuntu2404.
@@ -24,8 +25,8 @@
 #
 # Usage: ./tests/test-content.sh [--keep] [<os> ...] [-h|--help]
 #   --keep   Do not remove the test containers and the test images at the end.
-#   <os>     Test only these OS: alma9 alma10 ubuntu2404 ubuntu2604 fedora44 fedora45.
-#            Default: all six.
+#   <os>     Test only these OS: rocky10 rhel10 alma9 alma10 ubuntu2404 ubuntu2604 fedora44
+#            fedora45. Default: all eight. rocky10 and rhel10 are the main targets.
 
 set -euo pipefail
 KEEP=no
@@ -141,6 +142,12 @@ else
     [[ -z "$ids" ]] || log "INFO: ${os} skipped these IDs (test alma9 and alma10 together to find IDs that are in no datastream): ${ids}"
   done
 fi
+
+for os in rocky10 rhel10; do
+  tested "$os" || continue
+  ids="$(skipped_on "$os" | tr '\n' ' ')"
+  [[ -z "$ids" ]] || log "INFO: ${os} skipped these IDs of tailoring/rhel.* (not in its datastream): ${ids}"
+done
 
 # ---------------------------------------------------------------- summary
 echo

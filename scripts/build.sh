@@ -11,8 +11,8 @@
 # Exit code: 0 = all builds passed, 1 = a build failed, 2 = incorrect usage.
 #
 # Usage: ./scripts/build.sh [<os> ...] [-h|--help]
-#   <os>   Build only the images of these OS: alma9 alma10 ubuntu2404 ubuntu2604 fedora44
-#          fedora45. Default: all six.
+#   <os>   Build only the images of these OS: rocky10 rhel10 alma9 alma10 ubuntu2404 ubuntu2604
+#          fedora44 fedora45. Default: all eight.
 
 set -euo pipefail
 WANTED=()
