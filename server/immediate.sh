@@ -42,8 +42,9 @@
 #   -h, --help           Show this help.
 #
 # Steps: 0 before you start, 1 updates, 2 root password, time and host name,
-# 3 admin user, 4 SSH daemon, 5 unknown keys and users (report only), 6 firewall,
-# 7 services, 8 automatic updates, 9 SELinux or AppArmor,
+# 3 admin user, 4 SSH daemon, 5 unknown keys and users (report only),
+# 6 firewall (only SSH and the ports of tailoring/firewall.allow),
+# 7 services (Cockpit only on 127.0.0.1), 8 automatic updates, 9 SELinux or AppArmor,
 # 10 journal, swap, /tmp and /dev/shm, 11 fail2ban (optional: only with --only 11).
 # Step 12 (backups) is manual work. The script has no step 12.
 #
@@ -726,6 +727,89 @@ ssh_port_ready() {
   fi
 }
 
+# SSHD_WEAK_AWK: awk functions for one line of a sshd file. parse() sets K (key, lower case),
+# KO (key as written) and V (value); it accepts "Key value", "Key=value" and "Key = value".
+# weak() is 1 if the line weakens a value of step 4.
+SSHD_WEAK_AWK='
+function parse(line,   a) {
+  K = ""; KO = ""; V = ""
+  sub(/^[ \t]+/, "", line)
+  if (line == "" || line ~ /^#/) return
+  sub(/[ \t]*=[ \t]*|[ \t]+/, " ", line)
+  split(line, a, " ")
+  KO = a[1]; K = tolower(a[1]); V = a[2]
+}
+function weak() {
+  if (K == "permitrootlogin" && tolower(V) != "no") return 1
+  if (K ~ /^(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication)$/ && tolower(V) == "yes") return 1
+  if (K == "maxauthtries" && (V + 0) > 4) return 1
+  return 0
+}'
+
+# sshd_early_conflicts: print "<file><TAB><key><TAB><value>" for each line in a file that sorts
+# before SSHD_CONF and weakens a value of step 4. sshd uses the first value of a key. Thus
+# such a file wins over SSHD_CONF (for example 00-allow-pass.conf with PasswordAuthentication yes).
+# Only the lines before the first Match block count.
+sshd_early_conflicts() {
+  local LC_ALL=C dir me f
+  dir="$(dirname "$SSHD_CONF")"
+  me="$(basename "$SSHD_CONF")"
+  while IFS= read -r f; do
+    [[ "$f" < "$me" ]] || continue
+    awk -v f="${dir}/${f}" "$SSHD_WEAK_AWK"'
+      { parse($0) }
+      K == "match" { exit }
+      weak() { printf "%s\t%s\t%s\n", f, KO, V }
+    ' "${dir}/${f}" 2>/dev/null || true
+  done < <(find "$dir" -maxdepth 1 -name '*.conf' -printf '%f\n' 2>/dev/null | sort)
+}
+
+# sshd_early_files: the files of sshd_early_conflicts, one on each line.
+sshd_early_files() { sshd_early_conflicts | awk -F '\t' '!seen[$1]++ {print $1}'; }
+
+# sshd_disable_weak <file> <stamp>: put "#" before each weak line of <file> (before the first
+# Match block). All other lines stay, for example Port and ListenAddress.
+sshd_disable_weak() {
+  local f="$1" stamp="$2" out
+  out="$(awk -v tag="# immediate.sh ${stamp} UTC, step 4: " "$SSHD_WEAK_AWK"'
+    { parse($0) }
+    K == "match" { m = 1 }
+    !m && weak() { print tag $0; next }
+    { print }
+  ' "$f")" || return 1
+  # cat > keeps the owner, the mode and the SELinux label of the file.
+  printf '%s\n' "$out" > "$f"
+}
+
+# pkg_owns <file>: true if a package owns the file.
+pkg_owns() {
+  if [[ "$OS_FAMILY" == ubuntu ]]; then dpkg -S "$1" >/dev/null 2>&1
+  else rpm -qf "$1" >/dev/null 2>&1; fi
+}
+
+# sshd_values_ok: true if 'sshd -T' gives the values of step 4.
+sshd_values_ok() {
+  local dump
+  dump="$(sshd -T 2>/dev/null)" || return 1
+  awk '
+    tolower($1) == "permitrootlogin" && $2 != "no" { bad = 1 }
+    tolower($1) == "passwordauthentication" && $2 != "no" { bad = 1 }
+    tolower($1) == "kbdinteractiveauthentication" && $2 != "no" { bad = 1 }
+    tolower($1) == "maxauthtries" && ($2 + 0) > 4 { bad = 1 }
+    END { exit bad }
+  ' <<<"$dump"
+}
+
+# restore_early_files <file.bak> ...: put back the files that fix_sshd_conf changed.
+restore_early_files() {
+  local b rc=0
+  for b in "$@"; do
+    if cat "$b" > "${b%.*.bak}"; then log "The script put back ${b%.*.bak}."
+    else log "ERROR: the script cannot put back ${b%.*.bak}. Do this now: cat ${b} > ${b%.*.bak}" >&2; rc=1; fi
+  done
+  return "$rc"
+}
+
 # restore_sshd_conf <copy> <had file: 0|1>: put back SSHD_CONF after a failed change.
 restore_sshd_conf() {
   local bak="$1" had="$2"
@@ -750,13 +834,21 @@ restore_sshd_conf() {
 }
 
 fix_sshd_conf() {
-  local content old="" bak="" had=0 port_changed=no reason p old_eff new_eff
+  local content old="" bak="" had=0 port_changed=no reason p old_eff new_eff f stamp
+  local -a early=() moved=()
   # Examine the conditions again: the changes before this change can fail.
   reason="$(ssh_change_refused)"
   if [[ -n "$reason" ]]; then
     log "The script does not change the SSH server. ${reason}"
     return 1
   fi
+  mapfile -t early < <(sshd_early_files)
+  for f in "${early[@]}"; do
+    if pkg_owns "$f"; then
+      log "The script does not write ${SSHD_CONF}. The file ${f} comes first and weakens the values of step 4, and a package owns it. Put '#' before these settings in ${f} yourself (manual work)."
+      return 1
+    fi
+  done
   content="$(sshd_conf_content)"
   if [[ -f "$SSHD_CONF" ]]; then had=1; old="$(cat "$SSHD_CONF")"; fi
   [[ "$(conf_ports "$old")" == "$(conf_ports "$content")" ]] || port_changed=yes
@@ -784,13 +876,41 @@ fix_sshd_conf() {
     return 1
   fi
   log "Wrote ${SSHD_CONF}."
+  # In a file that comes first, the weak lines get a "#". The copy <file>.<stamp>.bak stays
+  # (sshd reads only *.conf). The other lines of the file stay, for example Port.
+  stamp="$(utc_stamp)"
+  for f in "${early[@]}"; do
+    if ! cp -p "$f" "${f}.${stamp}.bak"; then
+      log "The script cannot copy ${f}."
+      restore_early_files "${moved[@]}"
+      restore_sshd_conf "$bak" "$had"
+      return 1
+    fi
+    moved+=("${f}.${stamp}.bak")
+    if ! sshd_disable_weak "$f" "$stamp"; then
+      log "The script cannot change ${f}."
+      restore_early_files "${moved[@]}"
+      restore_sshd_conf "$bak" "$had"
+      return 1
+    fi
+    log "Put '#' before the weak lines of ${f}. It came before ${SSHD_CONF}. Copy: ${f}.${stamp}.bak"
+  done
   if [[ "$OS_FAMILY" == ubuntu && ! -d /run/sshd ]] && ! mkdir -p /run/sshd; then
     log "The script cannot make the directory /run/sshd."
+    restore_early_files "${moved[@]}"
     restore_sshd_conf "$bak" "$had"
     return 1
   fi
   if ! sshd -t; then
     log "'sshd -t' found an error. The SSH server did not change."
+    restore_early_files "${moved[@]}"
+    restore_sshd_conf "$bak" "$had"
+    return 1
+  fi
+  # The values must be in effect. Else the change is not done, and the old state comes back.
+  if ! sshd_values_ok; then
+    log "'sshd -T' does not give the values of ${SSHD_CONF}. A different setting comes first (for example in /etc/ssh/sshd_config before its Include line). The SSH server did not change."
+    restore_early_files "${moved[@]}"
     restore_sshd_conf "$bak" "$had"
     return 1
   fi
@@ -871,15 +991,18 @@ step_4() {
       else fail "sshd does not use the port ${SSH_PORT} (ports: $(sshd_ports | paste -sd ' ' -))."; ok=0; fi
     fi
     ((ok)) || fix_hint "Write ${SSHD_CONF} (chapter 01, step 4), then: sshd -t && systemctl reload ${SSH_UNIT}"
-    if ((ok == 0)) && [[ -f "$SSHD_CONF" ]]; then
-      # sshd uses the first value of a key. A file that sorts before SSHD_CONF wins.
-      early="$(find "$(dirname "$SSHD_CONF")" -maxdepth 1 -name '*.conf' -printf '%f\n' 2>/dev/null \
-        | LC_ALL=C sort | awk -v me="$(basename "$SSHD_CONF")" '$0 < me' | paste -sd ' ' -)"
-      if [[ -n "$early" ]]; then
-        warn "These files come before $(basename "$SSHD_CONF"), and sshd uses their values first: ${early}"
-        fix_hint "Manual work: remove the SSH settings from these files, or remove the files."
+    # sshd uses the first value of a key. A file that sorts before SSHD_CONF wins.
+    while IFS= read -r v; do
+      [[ -n "$v" ]] || continue
+      fail "The file ${v} comes before $(basename "$SSHD_CONF") and weakens its values: $(sshd_early_conflicts | awk -F '\t' -v f="$v" '$1 == f {printf "%s%s %s", sep, $2, $3; sep = ", "}')."
+      if pkg_owns "$v"; then
+        fix_hint "Manual work: a package owns this file. Put '#' before these settings, then: sshd -t && systemctl reload ${SSH_UNIT}"
+      else
+        fix_hint "With --apply --admin-user <name>, the script puts '#' before these lines and keeps a copy ${v}.<stamp>.bak. Or put '#' before them yourself, then: sshd -t && systemctl reload ${SSH_UNIT}"
+        early="${early:+${early}, }${v}"
       fi
-    fi
+      ok=0
+    done < <(sshd_early_files)
   else
     fail "'sshd -T' stopped with an error: $(sed -n 1p <<<"$out")"
     fix_hint "sshd -t"
@@ -927,7 +1050,7 @@ step_4() {
         want_fix "Open the port ${SSH_PORT}/tcp in the firewall" fw_allow_port "$SSH_PORT"
       fi
     fi
-    want_fix "Write ${SSHD_CONF} (AllowUsers ${ADMIN_USER}), test it with 'sshd -t' and load it" fix_sshd_conf
+    want_fix "Write ${SSHD_CONF} (AllowUsers ${ADMIN_USER})${early:+, put '#' before the weak lines of ${early}}, test it with 'sshd -t' and load it" fix_sshd_conf
   fi
 }
 
@@ -1016,19 +1139,213 @@ fw_enable() {
   fi
 }
 
-fw_remove_cockpit() {
-  local zone services
+# The firewall permits only SSH and the ports of tailoring/firewall.allow. One standard for all servers.
+FW_ALLOW_FILE="${TAILORING_SRC_DIR}/firewall.allow"
+
+# fw_allow_list: the entries of FW_ALLOW_FILE ("<port>/tcp" or "<port>/udp"), one on each line.
+# A line that is not valid gives "BAD <line>". No file: no entries.
+fw_allow_list() {
+  local line
+  local -A seen=()
+  [[ -f "$FW_ALLOW_FILE" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    line="${line//[[:space:]]/}"
+    [[ -n "$line" ]] || continue
+    if [[ "$line" =~ ^([1-9][0-9]{0,4})/(tcp|udp)$ ]] && ((BASH_REMATCH[1] <= 65535)); then
+      [[ -n "${seen[$line]:-}" ]] || { seen[$line]=1; echo "$line"; }
+    else
+      echo "BAD ${line}"
+    fi
+  done < "$FW_ALLOW_FILE"
+}
+fw_allow_bad() { fw_allow_list | sed -n 's/^BAD //p' | paste -sd ' ' -; }
+fw_allow_ok()  { fw_allow_list | grep -v '^BAD ' || true; }
+
+# fw_ssh_ports: ssh_ports_wanted, or 22 if that list is empty. The script never removes SSH.
+fw_ssh_ports() {
+  local p
+  p="$(ssh_ports_wanted)"
+  if [[ -n "$p" ]]; then echo "$p"; else echo 22; fi
+}
+
+# fw_zone_items <services|ports|protocols|source-ports|forward-ports|rich-rules>: the permanent
+# items of the default zone of firewalld. The firewall does not have to be active.
+fw_zone_items() {
+  local zone
   if firewall-cmd --state >/dev/null 2>&1; then
     zone="$(firewall-cmd --get-default-zone)" || return 1
-    services="$(firewall-cmd --permanent --zone="$zone" --list-services)" || return 1
-    [[ " ${services} " == *" cockpit "* ]] || return 0
-    firewall-cmd --permanent --zone="$zone" --remove-service=cockpit || return 1
-    firewall-cmd --reload
+    firewall-cmd --permanent --zone="$zone" "--list-${1}"
   else
+    have firewall-offline-cmd || return 1
     zone="$(firewall-offline-cmd --get-default-zone)" || return 1
-    services="$(firewall-offline-cmd --zone="$zone" --list-services)" || return 1
-    [[ " ${services} " == *" cockpit "* ]] || return 0
-    firewall-offline-cmd --zone="$zone" --remove-service-from-zone=cockpit
+    firewall-offline-cmd --zone="$zone" "--list-${1}"
+  fi
+}
+
+# fw_extra_items: the items of the default zone that are not SSH and not in FW_ALLOW_FILE,
+# as "<service|port|protocol|source-port> <item>". firewalld only.
+fw_extra_items() {
+  local p it ssh_svc=0
+  local -A keep=()
+  for p in $(fw_ssh_ports); do
+    [[ "$p" == 22 ]] && ssh_svc=1
+    keep["${p}/tcp"]=1
+  done
+  for it in $(fw_allow_ok); do keep["$it"]=1; done
+  for it in $(fw_zone_items services 2>/dev/null); do
+    [[ "$it" == ssh ]] && ((ssh_svc)) && continue
+    echo "service ${it}"
+  done
+  for it in $(fw_zone_items ports 2>/dev/null); do
+    [[ -n "${keep[$it]:-}" ]] || echo "port ${it}"
+  done
+  for it in $(fw_zone_items protocols 2>/dev/null); do echo "protocol ${it}"; done
+  for it in $(fw_zone_items source-ports 2>/dev/null); do echo "source-port ${it}"; done
+}
+
+# ufw_is_ssh_rule <rule>: true if the line of 'ufw show added' permits an SSH port.
+ufw_is_ssh_rule() {
+  local p
+  for p in $(fw_ssh_ports); do
+    if grep -Eq "^ufw (allow|limit)( .*)? (port )?${p}(/tcp)?( .*)?\$" <<<"$1"; then return 0; fi
+    if [[ "$p" == 22 ]] && grep -Eq '^ufw (allow|limit)( .*)? (OpenSSH|ssh)( .*)?$' <<<"$1"; then return 0; fi
+  done
+  return 1
+}
+
+# ufw_rule_core <rule>: the rule without "ufw " and without the comment at the end.
+ufw_rule_core() { sed -E "s/^ufw //; s/ comment '.*'\$//" <<<"$1"; }
+
+# ufw_rule_simple <core>: true if the rule has no port list, no port range and no
+# characters that the shell interprets. The script removes only such rules.
+ufw_rule_simple() { [[ "$1" != *[,:\'\"\`\$\;\\\&\|\<\>\(\)]* ]]; }
+
+# ufw_rule_matches <core> <port>/<proto>: true if the rule permits this port from any address.
+ufw_rule_matches() {
+  local port="${2%/*}" proto="${2#*/}"
+  [[ "$1" =~ ^(allow|limit)(\ in)?\ ${port}/${proto}$ ]] \
+    || [[ "$1" =~ ^(allow|limit)(\ in)?\ proto\ ${proto}\ from\ any\ to\ any\ port\ ${port}$ ]] \
+    || [[ "$1" =~ ^(allow|limit)(\ in)?\ from\ any\ to\ any\ port\ ${port}\ proto\ ${proto}$ ]]
+}
+
+# ufw_rule_is_allowed <core>: true if the rule permits one entry of FW_ALLOW_FILE.
+ufw_rule_is_allowed() {
+  local it
+  for it in $(fw_allow_ok); do
+    ufw_rule_matches "$1" "$it" && return 0
+  done
+  return 1
+}
+
+# ufw_extra_rules [all|simple|odd]: the incoming allow and limit rules of ufw that are not SSH
+# and not in FW_ALLOW_FILE. simple: the rules that the script can remove. odd: the other rules
+# (port lists, port ranges, special characters); you examine them by hand.
+ufw_extra_rules() {
+  local which="${1:-all}" rule core
+  local -a rules=()
+  mapfile -t rules < <(ufw show added 2>/dev/null || true)
+  for rule in "${rules[@]}"; do
+    [[ "$rule" =~ ^ufw\ (allow|limit)\  ]] || continue
+    # Outgoing rules and the loopback rules of CIS (allow in on lo) open no port to the network.
+    [[ "$rule" =~ \ out\  || "$rule" =~ \ (in\ )?on\ lo( |$) ]] && continue
+    core="$(ufw_rule_core "$rule")"
+    if ! ufw_rule_simple "$core"; then
+      [[ "$which" == simple ]] || echo "$core"
+      continue
+    fi
+    ufw_is_ssh_rule "$rule" && continue
+    ufw_rule_is_allowed "$core" && continue
+    [[ "$which" == odd ]] || echo "$core"
+  done
+}
+
+# fw_missing_allowed: the entries of FW_ALLOW_FILE that the firewall does not permit.
+fw_missing_allowed() {
+  local it ports="" rule ok
+  local -a rules=()
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    ports=" $(fw_zone_items ports 2>/dev/null | tr '\n' ' ') "
+    for it in $(fw_allow_ok); do [[ "$ports" == *" ${it} "* ]] || echo "$it"; done
+  else
+    mapfile -t rules < <(ufw show added 2>/dev/null || true)
+    for it in $(fw_allow_ok); do
+      ok=0
+      for rule in "${rules[@]}"; do
+        [[ "$rule" =~ ^ufw\ (allow|limit)\  ]] || continue
+        ufw_rule_matches "$(ufw_rule_core "$rule")" "$it" && ok=1
+      done
+      ((ok)) || echo "$it"
+    done
+  fi
+}
+
+# fw_restrict: the firewall permits only SSH and the ports of FW_ALLOW_FILE. First it adds the
+# ports of the file, then it removes the other items. It never removes an SSH rule. Before and
+# after the change, it makes sure that the rules permit SSH.
+fw_restrict() {
+  local it kind rule zone bad online=0
+  local -a cmd=() del=() items=()
+  if ! ssh_rules_ok; then
+    log "The rules do not permit SSH now. The script does not change the firewall. First do the change for the SSH rules of step 6."
+    return 1
+  fi
+  bad="$(fw_allow_bad)"
+  if [[ -n "$bad" ]]; then
+    log "${FW_ALLOW_FILE} has lines that are not valid: ${bad}. Write <port>/tcp or <port>/udp. The script does not change the firewall."
+    return 1
+  fi
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    if firewall-cmd --state >/dev/null 2>&1; then
+      online=1
+      zone="$(firewall-cmd --get-default-zone)" || return 1
+      cmd=(firewall-cmd --permanent --zone="$zone")
+    else
+      zone="$(firewall-offline-cmd --get-default-zone)" || return 1
+      cmd=(firewall-offline-cmd --zone="$zone")
+    fi
+    for it in $(fw_missing_allowed); do
+      "${cmd[@]}" --add-port="$it" || return 1
+      log "Added the port ${it} (${FW_ALLOW_FILE}) to the zone ${zone}."
+    done
+    mapfile -t items < <(fw_extra_items)
+    for it in "${items[@]}"; do
+      [[ -n "$it" ]] || continue
+      kind="${it%% *}" it="${it#* }"
+      # firewall-offline-cmd: only the services use the option --remove-service-from-zone.
+      if ((online == 0)) && [[ "$kind" == service ]]; then
+        "${cmd[@]}" "--remove-service-from-zone=${it}" || return 1
+      else
+        "${cmd[@]}" "--remove-${kind}=${it}" || return 1
+      fi
+      log "Removed the ${kind} ${it} from the zone ${zone}."
+    done
+    # The permanent rules must permit SSH before the reload makes them active.
+    if ! ssh_rules_ok; then
+      log "ERROR: the permanent rules do not permit SSH after the change. The script did not reload firewalld. Examine: firewall-cmd --permanent --list-all"
+      return 1
+    fi
+    if ((online)); then firewall-cmd --reload || return 1; fi
+  else
+    for it in $(fw_missing_allowed); do
+      ufw allow "$it" || return 1
+      log "Added the rule 'allow ${it}' (${FW_ALLOW_FILE})."
+    done
+    mapfile -t items < <(ufw_extra_rules simple)
+    for rule in "${items[@]}"; do
+      [[ -n "$rule" ]] || continue
+      del=()
+      read -ra del <<<"$rule"
+      ufw --force delete "${del[@]}" || return 1
+      log "Removed the rule '${rule}'."
+    done
+    if [[ -n "$(ufw_extra_rules odd)" ]]; then
+      log "These rules have port lists, port ranges or special characters. Examine and remove them by hand (ufw delete <rule>): $(ufw_extra_rules odd | paste -sd ';' -)"
+    fi
+    if ! ssh_rules_ok; then
+      log "ERROR: after the change, the rules do not permit SSH. Do not close the SSH session. Examine: ufw status verbose"
+      return 1
+    fi
   fi
 }
 
@@ -1150,40 +1467,137 @@ step_6() {
     fi
     # The zone FedoraWorkstation of Fedora opens the ports 1025-65535 (TCP and UDP).
     ranges="$(tr ' ' '\n' <<<"$ports" | grep -E '^[0-9]+-[0-9]+/' | paste -sd ' ' - || true)"
-    if [[ -n "$ranges" ]]; then
+    if [[ -n "$ranges" && "$zone" == FedoraWorkstation ]]; then
       warn "The zone ${zone} opens these port ranges: ${ranges}. Each service that listens on a port in a range is open to the network."
-      if [[ "$zone" == FedoraWorkstation ]]; then
-        fix_hint "firewall-cmd --info-zone=public, then: firewall-cmd --permanent --zone=public --add-service=ssh && firewall-cmd --reload && firewall-cmd --set-default-zone=public"
-        want_fix "Make public the default zone of firewalld (with the SSH rules), in the place of ${zone}" fw_set_zone public
-      else
-        fix_hint "firewall-cmd --permanent --zone=${zone} --remove-port=<range> && firewall-cmd --reload"
-      fi
+      fix_hint "firewall-cmd --info-zone=public, then: firewall-cmd --permanent --zone=public --add-service=ssh && firewall-cmd --reload && firewall-cmd --set-default-zone=public"
+      want_fix "Make public the default zone of firewalld (with the SSH rules), in the place of ${zone}" fw_set_zone public
     fi
-    if [[ " ${services} " == *" cockpit "* ]] || ((installed == 0)); then
-      ((installed)) && warn "The zone ${zone} permits the service cockpit."
-      ((installed)) && fix_hint "firewall-cmd --permanent --remove-service=cockpit && firewall-cmd --reload"
-      want_fix "Remove the service cockpit from the default zone of firewalld" fw_remove_cockpit
-    elif ((installed)); then
-      pass "The zone ${zone} does not permit the service cockpit."
+  fi
+  step_6_only_ssh "$installed" "$zone"
+}
+
+# step_6_only_ssh <installed: 0|1> <zone>: the firewall permits only SSH and the ports of
+# tailoring/firewall.allow. Everything else is removed (for example cockpit, dhcpv6-client, mdns).
+step_6_only_ssh() {
+  local installed="$1" zone="$2" bad extra="" absent="" fwd="" rich="" n=0
+  bad="$(fw_allow_bad)"
+  if [[ -n "$bad" ]]; then
+    fail "${FW_ALLOW_FILE} has lines that are not valid: ${bad}."
+    fix_hint "Write one port on each line: <port>/tcp or <port>/udp. Then run the script again."
+    return 0
+  fi
+  if ((installed)); then
+    if [[ "$OS_FAMILY" == rhel ]]; then
+      extra="$(fw_extra_items | paste -sd ',' - | sed 's/,/, /g')"
+      fwd="$(fw_zone_items forward-ports 2>/dev/null | paste -sd ' ' - || true)"
+      rich="$(fw_zone_items rich-rules 2>/dev/null | grep -c . || true)"
+    else
+      extra="$(ufw_extra_rules all | paste -sd ';' - | sed 's/;/; /g')"
     fi
-    if [[ " ${services} " == *" dhcpv6-client "* ]]; then
-      info "The zone ${zone} permits dhcpv6-client. Remove it only if the server does not use DHCPv6. The script does not remove it."
-      fix_hint "firewall-cmd --permanent --remove-service=dhcpv6-client && firewall-cmd --reload"
-    fi
-    if [[ " ${services} " == *" mdns "* ]]; then
-      # The public zone of Fedora permits mdns (port 5353/udp, for avahi-daemon).
-      info "The zone ${zone} permits mdns (5353/udp). Remove it if the server does not use network discovery (avahi-daemon). The script does not remove it."
-      fix_hint "firewall-cmd --permanent --remove-service=mdns && firewall-cmd --reload"
-    fi
+    absent="$(fw_missing_allowed | paste -sd ' ' -)"
+  fi
+  if [[ -n "$extra" ]]; then
+    fail "The firewall permits more than SSH and the ports of $(basename "$FW_ALLOW_FILE"): ${extra}."
+    n=1
+  fi
+  if [[ -n "$absent" ]]; then
+    fail "The firewall does not permit these ports of $(basename "$FW_ALLOW_FILE"): ${absent}."
+    n=1
+  fi
+  if ((installed)) && ((n == 0)); then
+    pass "The firewall permits only SSH$(fw_allow_ok | paste -sd ' ' - | sed 's/^./ and the ports of firewall.allow: &/')."
+  fi
+  if ((n)) || ((installed == 0)); then
+    ((n)) && fix_hint "$(pick "firewall-cmd --permanent --zone=${zone:-public} --remove-service=<name> / --remove-port=<port>/<proto>, then: firewall-cmd --reload" "ufw delete <rule>"). Add a port that must stay open to ${FW_ALLOW_FILE}."
+    want_fix "Permit only SSH and the ports of ${FW_ALLOW_FILE} in the firewall" fw_restrict
+  fi
+  if [[ -n "$fwd" || "${rich:-0}" -gt 0 ]]; then
+    info "The zone ${zone} has forward ports (${fwd:-none}) and ${rich:-0} rich rules, for example the redirects of chapter 04. The script does not change them."
+    fix_hint "firewall-cmd --list-forward-ports; firewall-cmd --list-rich-rules"
   fi
 }
 
 # ---------------------------------------------------------------- step 7
+# Cockpit runs on each server, but only on 127.0.0.1:9090. The firewall does not open 9090.
+# Use it through an SSH tunnel: ssh -L 9090:127.0.0.1:9090 <admin>@<server>
+COCKPIT_DROPIN=/etc/systemd/system/cockpit.socket.d/10-hardening.conf
+COCKPIT_LISTEN="127.0.0.1:9090"
+cockpit_dropin_content() { printf '[Socket]\nListenStream=\nListenStream=%s' "$COCKPIT_LISTEN"; }
+cockpit_installed() { [[ -n "$(systemctl list-unit-files --no-legend cockpit.socket 2>/dev/null)" ]]; }
+cockpit_listen()    { systemctl show -p Listen --value cockpit.socket 2>/dev/null | paste -sd ' ' -; }
+# cockpit_sockets: the addresses on which a socket listens on port 9090 now (from ss).
+cockpit_sockets()   { ss -Hltn 'sport = :9090' 2>/dev/null | awk '{print $4}' | sort -u | paste -sd ' ' -; }
+# cockpit_local_ok: the unit uses only 127.0.0.1:9090, and if the unit is active, the real
+# socket is 127.0.0.1:9090 and nothing more. After a daemon-reload with a new address, an active
+# socket can show the new address but listen on the old address, or on no address.
+cockpit_local_ok() {
+  [[ "$(cockpit_listen)" == "${COCKPIT_LISTEN} (Stream)" ]] || return 1
+  have ss || return 0
+  unit_active cockpit.socket || return 0
+  [[ "$(cockpit_sockets)" == "$COCKPIT_LISTEN" ]]
+}
+
+# fix_cockpit: install Cockpit if necessary, let it listen only on 127.0.0.1:9090, enable and start it.
+fix_cockpit() {
+  if ! cockpit_installed; then
+    # The weak dependencies of cockpit include PackageKit (see step 8). Do not install them.
+    if [[ "$OS_FAMILY" == rhel ]]; then
+      dnf -y --setopt=install_weak_deps=False install cockpit || return 1
+    else
+      pkg_install cockpit || return 1
+    fi
+    systemctl daemon-reload || return 1
+  fi
+  if ! cockpit_installed; then
+    log "The unit cockpit.socket does not exist after the installation of cockpit."
+    return 1
+  fi
+  if [[ "$(cat "$COCKPIT_DROPIN" 2>/dev/null)" != "$(cockpit_dropin_content)" ]]; then
+    mkdir -p "$(dirname "$COCKPIT_DROPIN")" || return 1
+    write_file "$COCKPIT_DROPIN" 0644 "$(cockpit_dropin_content)" || return 1
+    systemctl daemon-reload || return 1
+  fi
+  # A socket that is active keeps the old address until a restart.
+  if unit_active cockpit.socket && ! cockpit_local_ok; then systemctl restart cockpit.socket || return 1; fi
+  enable_now cockpit.socket || return 1
+  if ! cockpit_local_ok; then
+    log "cockpit.socket listens on '$(cockpit_listen)' (sockets now: $(cockpit_sockets)), not only on ${COCKPIT_LISTEN}. Examine: systemctl cat cockpit.socket"
+    return 1
+  fi
+}
+
+step_7_cockpit() {
+  local n=0 listen
+  if ! cockpit_installed; then
+    fail "Cockpit is not installed."
+    fix_hint "$(pick "dnf -y --setopt=install_weak_deps=False install cockpit" "apt-get -y install --no-install-recommends cockpit")"
+    n=1
+  else
+    listen="$(cockpit_listen)"
+    if cockpit_local_ok; then
+      pass "cockpit.socket listens only on ${COCKPIT_LISTEN}."
+    else
+      fail "cockpit.socket must listen only on ${COCKPIT_LISTEN}. Unit: ${listen:-no address}. Sockets now: $(cockpit_sockets | grep . || echo none)."
+      fix_hint "Write ${COCKPIT_DROPIN} (chapter 01, step 7), then: systemctl daemon-reload && systemctl restart cockpit.socket"
+      n=1
+    fi
+    if [[ "$(unit_state cockpit.socket)" == enabled ]] && unit_active cockpit.socket; then
+      pass "cockpit.socket is enabled and active."
+    else
+      fail "cockpit.socket is not enabled and active."
+      fix_hint "systemctl enable --now cockpit.socket"
+      n=1
+    fi
+  fi
+  ((n == 0)) || want_fix "Install Cockpit if necessary, let it listen only on ${COCKPIT_LISTEN}, enable and start cockpit.socket" fix_cockpit
+}
+
 step_7() {
   STEP=7
   local group u st on=() n_on=0 listen="" mta="" pub="" ports p
   if systemd_up; then
-    for group in "cockpit.socket" "rpcbind.socket rpcbind.service" "avahi-daemon.socket avahi-daemon.service" \
+    step_7_cockpit
+    for group in "rpcbind.socket rpcbind.service" "avahi-daemon.socket avahi-daemon.service" \
                  "cups.socket cups.path cups.service"; do
       on=()
       for u in $group; do
@@ -1204,7 +1618,7 @@ step_7() {
       fix_hint "systemctl disable --now ${on[*]}"
       want_fix "Stop and disable ${on[*]}" systemctl disable --now "${on[@]}"
     done
-    ((n_on > 0)) || pass "No unit of cockpit, rpcbind, avahi-daemon or cups is enabled or active."
+    ((n_on > 0)) || pass "No unit of rpcbind, avahi-daemon or cups is enabled or active."
   else
     info "systemd does not operate. The script cannot examine the units."
   fi

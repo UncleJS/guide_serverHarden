@@ -124,7 +124,7 @@ Notes:
 - Ubuntu 26.04: the release v0.1.82 has no CIS profile for 26.04. Do only the immediate steps of [chapter 01](01-immediate-steps.md) on such a server.
 - Fedora Linux: this guide has no CIS scan for Fedora. The SCAP Security Guide has only a DRAFT CIS profile for Fedora, and the guide does not use it. Do only the immediate steps of [chapter 01](01-immediate-steps.md#fedora-linux).
 - A rootless Podman stack with Quadlet `.pod` units, as in [chapter 04](04-podman-stack.md), must have Podman 5. Ubuntu 24.04 has Podman 4, thus such a stack is possible only on Ubuntu 25.04 or higher. Thus a server for a rootless Podman stack that must have the CIS scan must be in the RHEL family. Use Rocky Linux 10 or RHEL 10.
-- The number of rules is different for each operating system: 324 rules on Rocky Linux 10 and RHEL 10 (version 0.1.83), 295 rules on AlmaLinux 9, 324 rules on AlmaLinux 10 and 408 rules on Ubuntu 24.04 (version 0.1.82). The tailoring of this guide removes one rule on the RHEL family and two rules on Ubuntu 24.04.
+- The number of rules is different for each operating system: 324 rules on Rocky Linux 10 and RHEL 10 (version 0.1.83), 295 rules on AlmaLinux 9, 324 rules on AlmaLinux 10 and 408 rules on Ubuntu 24.04 (version 0.1.82). The tailoring of this guide removes two rules on Rocky Linux 10, RHEL 10 and AlmaLinux 10, one rule on AlmaLinux 9 and five rules on Ubuntu 24.04.
 
 [↑ Back to TOC](#table-of-contents)
 

@@ -273,6 +273,8 @@ Rootless Podman uses `pasta` for the network of the pod. `pasta` opens each publ
 
 2. Open a port of the application in the firewall only if clients connect to that port directly. For the ports `443` and `80`, see the subsequent sections.
 
+   Also add each port that you open to `tailoring/firewall.allow` (one line, `<port>/tcp`). Step 6 of `server/immediate.sh` removes from the firewall each port that is not SSH and not in that file (see [chapter 01, step 6](01-immediate-steps.md#only-ssh-and-the-listed-ports)).
+
    RHEL family and Fedora:
 
    ```bash
@@ -295,7 +297,7 @@ firewall-cmd --list-all
 ufw status verbose
 ```
 
-Use the command for your firewall. Result: the SSH port and the ports of the application. `<db-port>` is not in the list.
+Use the command for your firewall. Result: the SSH port and the ports of the application. `<db-port>` is not in the list. `server/immediate.sh --only 6` shows `PASS` for the firewall.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -347,7 +349,7 @@ RHEL family and Fedora. These commands use the default zone. On Fedora Server, t
    firewall-cmd --reload
    ```
 
-Do not open `<https-port>` and `<http-port>` with `--add-port`. firewalld accepts the redirected connections automatically. The high ports stay closed from the internet.
+Do not open `<https-port>` and `<http-port>` with `--add-port`. firewalld accepts the redirected connections automatically. The high ports stay closed from the internet. Step 6 of `server/immediate.sh` keeps the forward ports, the rich rules and the policy. They are not necessary in `tailoring/firewall.allow`.
 
 A redirect in the zone does not change connections from the server itself. If a program on the server connects to `https://<server>/`, add a policy for the traffic of the host (optional).
 
@@ -418,6 +420,8 @@ Ubuntu 24.04 and 26.04. ufw reads the file `/etc/ufw/before.rules` for IPv4 and 
    ufw allow <http-port>/tcp
    ```
 
+   Also add `<https-port>/tcp` and `<http-port>/tcp` to `tailoring/firewall.allow`. Else step 6 of `server/immediate.sh` removes these rules.
+
 4. Load the configuration:
 
    ```bash
@@ -460,7 +464,7 @@ This block was tested on Ubuntu 24.04 (ufw 0.36.2) for IPv4 and for `[::1]`. Ubu
    ```
 
 2. Publish `443` and `80` in the `.pod` unit, for example `PublishPort=443:<https-port>`.
-3. Open `443` and `80` in the firewall, as in [step 5](#5-firewall-and-published-ports).
+3. Open `443` and `80` in the firewall, and add `443/tcp` and `80/tcp` to `tailoring/firewall.allow`, as in [step 5](#5-firewall-and-published-ports).
 
 Make sure:
 

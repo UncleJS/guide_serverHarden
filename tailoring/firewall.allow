@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 UncleJS
+# Ports that the firewall permits in addition to SSH. server/immediate.sh (step 6) removes
+# every other service, port and rule from the firewall: one standard for each server.
+# One port on each line: <port>/tcp or <port>/udp. Write the reason as a comment on the same line.
+# The SSH ports are not necessary here: the script finds them from sshd.
+# Do not add the database port or 9090 (Cockpit: use an SSH tunnel).
+# Example for a stack of chapter 04 on Ubuntu (ufw sees the high ports after the redirect):
+#   8443/tcp   # HTTPS of the stack
+#   8080/tcp   # HTTP of the stack

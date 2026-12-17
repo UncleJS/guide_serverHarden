@@ -14,7 +14,7 @@ These are the typical gaps of a provider image:
 - SELinux is disabled on some AlmaLinux images.
 - The file `/root/.ssh/authorized_keys` contains keys that you do not know.
 - Agents of the provider run on the server.
-- Services that are not necessary are open, for example `rpcbind` and `cockpit`.
+- Services that are not necessary are open, for example `rpcbind`, and Cockpit listens on all addresses.
 - The server has no swap.
 - The time zone is a local time zone, not UTC.
 - The journal is not persistent.
@@ -39,7 +39,10 @@ Rules for this chapter:
   - [Optional: a different SSH port](#optional-a-different-ssh-port)
 - [5. Unknown keys, users and agents](#5-unknown-keys-users-and-agents)
 - [6. Firewall](#6-firewall)
+  - [Only SSH and the listed ports](#only-ssh-and-the-listed-ports)
 - [7. Services that are not necessary](#7-services-that-are-not-necessary)
+  - [Cockpit on the loopback address](#cockpit-on-the-loopback-address)
+  - [Other services](#other-services)
 - [8. Automatic security updates](#8-automatic-security-updates)
 - [9. SELinux or AppArmor](#9-selinux-or-apparmor)
 - [10. Journal, swap, `/tmp` and `/dev/shm`](#10-journal-swap-tmp-and-devshm)
@@ -62,7 +65,6 @@ The script cannot do these items:
 - the host name (step 2: the script examines it and can add the line for `/etc/hosts`),
 - the work on your computer (the SSH key of step 3),
 - the unknown keys, users and agents (step 5: the script shows them, you remove them),
-- the removal of `dhcpv6-client` from the firewall (step 6: the script shows it, you decide),
 - the removal of the kernel option `apparmor=0` on Ubuntu (step 9: the script shows the procedure),
 - a reboot (the script tells you when a reboot is necessary),
 - the backups (step 12).
@@ -380,6 +382,14 @@ Many provider images have the file `/etc/ssh/sshd_config.d/50-cloud-init.conf` w
 On Rocky Linux 10 and RHEL 10, the package `openssh-server` puts only `40-redhat-crypto-policies.conf` and `50-redhat.conf` in the directory. On AlmaLinux 9 and 10, the directory can also have the file `25-permitrootlogin.conf` with `PermitRootLogin yes`. On all of the RHEL family, an installer can write the same line in `01-permitrootlogin.conf`.
 Thus the file name of this step must sort before these names. The name `01-hardening.conf` sorts before `01-permitrootlogin.conf`, `25-` and `50-`.
 After the remediation of [chapter 02](02-openscap-cis-l1.md#5-make-the-fix-script-and-read-it), the directory also has the files `00-complianceascode-hardening.conf` and `01-complianceascode-reinforce-os-defaults.conf`. These names sort before `01-hardening.conf`. This is not a problem: the remediation writes `PermitRootLogin no` and no line `AllowUsers`. Thus the values of this step stay in effect.
+
+A different file that sorts before `01-hardening.conf` wins over it. Example: a test VM had `00-allow-pass.conf` with `PasswordAuthentication yes` and `PermitRootLogin yes`. Then the values of this step have no effect. Look for such files:
+
+```bash
+grep -iE '^[[:space:]]*(PermitRootLogin|PasswordAuthentication|KbdInteractiveAuthentication|MaxAuthTries)' /etc/ssh/sshd_config.d/0*.conf
+```
+
+Put `#` before the weak lines. Keep the other lines of the file, for example `Port`. The script `server/immediate.sh` shows `FAIL` for such a file. With `--apply`, it puts `#` before the weak lines and keeps a copy `<file>.<stamp>.bak`, unless a package owns the file.
 The remediation removes the lines `PermitRootLogin` and `MaxAuthTries` from `01-hardening.conf` and writes the same values in `00-complianceascode-hardening.conf`. Do not delete that file. See [Undo an SSH drop-in file](03-workable-server.md#undo-an-ssh-drop-in-file).
 
 The script `server/immediate.sh` writes the same file `01-hardening.conf` with the mode `0600`. If the file already has a line `AllowUsers`, the script keeps these names and adds the admin user. If the file already has a line `Port` and you do not give `--ssh-port`, the script keeps that port. The script runs `sshd -t` before it loads the configuration. If `sshd -t` finds an error, the script puts back the old file. If the script cannot put back the old file, it shows `ERROR` and the command that puts it back. Do not close the SSH session. Run that command. On Ubuntu, after a change of the port, the script also runs `systemctl daemon-reload` and `systemctl restart ssh.socket`, but only if the unit `ssh.socket` is enabled.
@@ -656,12 +666,13 @@ firewall-cmd --permanent --add-service=ssh
 firewall-cmd --permanent --remove-service=cockpit
 firewall-cmd --permanent --remove-service=dhcpv6-client
 firewall-cmd --reload
+firewall-cmd --list-all
 ```
 
 - The default zone `public` of firewalld permits `ssh`, `cockpit` and `dhcpv6-client`. Thus the session on port `22` stays open when firewalld starts.
 - If SSH uses a different port, run `firewall-offline-cmd --add-port=<port>/tcp` before `systemctl enable --now firewalld`.
-- Remove `dhcpv6-client` only if the server does not use DHCPv6 for its IPv6 address. If you are not sure, keep it.
 - If the zone does not have a service, `--remove-service` shows `NOT_ENABLED`. This is not an error.
+- If `firewall-cmd --list-all` shows more services or ports, remove them with `--remove-service=<name>` or `--remove-port=<port>/<proto>`. Keep only `ssh` and the ports of `tailoring/firewall.allow`.
 - Fedora has different default zones. Refer to [Fedora Linux](#fedora-linux).
 
 Ubuntu (ufw):
@@ -676,6 +687,31 @@ ufw enable
 
 - `ufw allow OpenSSH` opens port `22`. If SSH uses a different port, run `ufw allow <port>/tcp`.
 - `ufw enable` asks for a confirmation. Answer `y`.
+- `ufw show added` shows the rules. Remove each `allow` rule that is not for SSH or for a port of `tailoring/firewall.allow`: `ufw delete allow <port>/<proto>`.
+
+[↑ Back to TOC](#table-of-contents)
+
+### Only SSH and the listed ports
+
+The standard is the same on each server: the firewall permits SSH and nothing more. The file `tailoring/firewall.allow` lists the other ports that must stay open, one on each line (`<port>/tcp` or `<port>/udp`). It is empty by default. Write the reason as a comment on the same line:
+
+```text
+8443/tcp   # HTTPS of the stack (chapter 04)
+```
+
+The script `server/immediate.sh` finds the SSH ports with `sshd -T`. They are not necessary in the file. With `--apply`, step 6 does this:
+
+- It adds the ports of the file that the firewall does not permit.
+- firewalld: it removes from the default zone each service (for example `cockpit`, `dhcpv6-client`, `mdns`), port, protocol and source port that is not SSH and not in the file.
+- ufw: it removes each `allow` and `limit` rule that is not SSH and not in the file. It keeps the `deny` rules.
+- It does not change forward ports, rich rules or policies of firewalld. [Chapter 04](04-podman-stack.md) uses them for the redirects of the ports `80` and `443`. The script shows them as an `INFO` line.
+- ufw: it does not remove a rule with a port list (`80,22`), a port range (`20:30`) or special characters. It shows such a rule as `FAIL`. Examine and remove it by hand.
+- It changes nothing if the rules do not permit SSH now, if `sshd -T` stops with an error, or if a line of the file is not valid. On firewalld, it reloads only if the permanent rules still permit SSH after the change.
+- It examines and changes only the default zone of firewalld. If an interface or a source address uses a different zone (`firewall-cmd --get-active-zones`), examine that zone by hand.
+
+Thus a port that you open by hand and do not add to the file closes at the next run of the script. Add the port to the file first.
+
+The removal of `dhcpv6-client` stops DHCPv6 (port `546/udp`). An IPv6 address from SLAAC (router advertisements) or a static IPv6 address does not use DHCPv6. Most VPS providers use one of these. If the server gets its IPv6 address with DHCPv6, add `546/udp` to the file.
 
 firewalld and ufw make rules for IPv4 and for IPv6. For ufw, the file `/etc/default/ufw` must contain `IPV6=yes`. This is the default.
 
@@ -687,7 +723,7 @@ firewall-cmd --list-all
 ss -tulpn
 ```
 
-Result: `running`. The line `services:` shows `ssh` and only the services that you added. The line `ports:` shows only the ports that you added.
+Result: `running`. The line `services:` shows `ssh` only. The line `ports:` shows only the ports of `tailoring/firewall.allow`.
 
 Make sure, on the server (Ubuntu):
 
@@ -708,7 +744,7 @@ nmap -Pn -4 <server-ipv4>
 nmap -Pn -6 <server-ipv6>
 ```
 
-Result: only the SSH port is `open`. Without `nmap`, you can test one port with `nc -vz -w 3 <server> <port>`.
+Result: only the SSH port and the ports of `tailoring/firewall.allow` are `open`. Port `9090` (Cockpit) is not open. Without `nmap`, you can test one port with `nc -vz -w 3 <server> <port>`.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -716,18 +752,74 @@ Result: only the SSH port is `open`. Without `nmap`, you can test one port with 
 
 Each service that listens on the network is a possible way into the server. Only the services of the function of the server are necessary.
 
+[↑ Back to TOC](#table-of-contents)
+
+### Cockpit on the loopback address
+
+Cockpit is the web console for the administration of the server. The standard is the same on each server: Cockpit is installed and runs, but it listens only on `127.0.0.1:9090`. The firewall does not open port `9090`. You use Cockpit through an SSH tunnel, thus the login to Cockpit needs the SSH key first.
+
+1. Install Cockpit.
+
+   RHEL family:
+
+   ```bash
+   dnf -y --setopt=install_weak_deps=False install cockpit
+   ```
+
+   Without the weak dependencies, `dnf` does not install PackageKit (see [step 8](#8-automatic-security-updates)).
+
+   Ubuntu:
+
+   ```bash
+   apt-get -y install --no-install-recommends cockpit
+   ```
+
+2. Let `cockpit.socket` listen only on the loopback address. The empty line `ListenStream=` removes the default (port `9090` on all addresses):
+
+   ```bash
+   mkdir -p /etc/systemd/system/cockpit.socket.d
+   printf '[Socket]\nListenStream=\nListenStream=127.0.0.1:9090\n' \
+     > /etc/systemd/system/cockpit.socket.d/10-hardening.conf
+   systemctl daemon-reload
+   systemctl enable cockpit.socket
+   systemctl restart cockpit.socket
+   ```
+
+3. On your computer, open the tunnel, then open `https://localhost:9090` in the browser:
+
+   ```bash
+   ssh -L 9090:127.0.0.1:9090 <admin>@<server>
+   ```
+
+   Log in to Cockpit with the admin user and its password. The browser shows a warning for the self-signed certificate of Cockpit.
+
+Make sure, on the server:
+
+```bash
+systemctl is-enabled cockpit.socket
+systemctl is-active cockpit.socket
+ss -tlnp | grep 9090
+```
+
+Result: `enabled`, `active`, and one line with `127.0.0.1:9090`. A line with `*:9090`, `0.0.0.0:9090` or `[::]:9090` is an error.
+
+The script `server/immediate.sh` examines these items. With `--apply`, it installs Cockpit if necessary, writes the drop-in, and enables and starts `cockpit.socket`.
+
+[↑ Back to TOC](#table-of-contents)
+
+### Other services
+
 All operating systems:
 
 1. Find the units that exist on the server:
 
    ```bash
-   systemctl list-unit-files 'cockpit*' 'rpcbind*' 'avahi*' 'cups*'
+   systemctl list-unit-files 'rpcbind*' 'avahi*' 'cups*'
    ```
 
 2. Stop and disable the units that exist. Run only the lines for the units that the list of step 1 shows:
 
    ```bash
-   systemctl disable --now cockpit.socket
    systemctl disable --now rpcbind.socket rpcbind.service
    systemctl disable --now avahi-daemon.socket avahi-daemon.service
    systemctl disable --now cups.socket cups.path cups.service
@@ -761,11 +853,11 @@ All operating systems:
 Make sure:
 
 ```bash
-systemctl is-enabled cockpit.socket rpcbind.socket rpcbind.service avahi-daemon.service cups.service
+systemctl is-enabled rpcbind.socket rpcbind.service avahi-daemon.service cups.service
 ss -tulpn
 ```
 
-Result: each line of the first command shows `disabled`, `masked` or `not-found`. In the output of `ss`, find each address that is not a loopback address (`127.0.0.x` or `[::1]`). You must know the service of each such line.
+Result: each line of the first command shows `disabled`, `masked` or `not-found`. In the output of `ss`, find each address that is not a loopback address (`127.0.0.x` or `[::1]`). You must know the service of each such line. Cockpit listens on `127.0.0.1:9090`.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -1213,15 +1305,9 @@ Use the commands of the RHEL family, with these differences:
 
   The exit code of `dnf needs-restarting -r` is `1` if a reboot is necessary.
 
-- Step 4: the drop-in files of Fedora are `40-redhat-crypto-policies.conf` and `50-redhat.conf`. The file `01-hardening.conf` comes first, thus its values apply. If the installer wrote `01-permitrootlogin.conf`, `01-hardening.conf` also comes first. If a file comes before `01-hardening.conf`, for example `00-local.conf`, sshd uses its values. Then the script shows a `WARN` line with the name of the file.
-- Step 6: the default zone of Fedora Server is `FedoraServer`. It permits `ssh`, `dhcpv6-client` and `cockpit`. Remove `cockpit` as in [step 6](#6-firewall). The zone `public` of Fedora also permits `mdns` (`5353/udp`). The script shows it as an `INFO` line. Remove it if the server does not use network discovery:
-
-  ```bash
-  firewall-cmd --permanent --remove-service=mdns
-  firewall-cmd --reload
-  ```
-
-- Step 7: Fedora Server enables `cockpit.socket`. Disable it as in [step 7](#7-services-that-are-not-necessary).
+- Step 4: the drop-in files of Fedora are `40-redhat-crypto-policies.conf` and `50-redhat.conf`. The file `01-hardening.conf` comes first, thus its values apply. If the installer wrote `01-permitrootlogin.conf`, `01-hardening.conf` also comes first. If a file comes before `01-hardening.conf`, for example `00-local.conf`, and weakens a value, sshd uses its value. Then the script shows `FAIL` with the name of the file (see step 4).
+- Step 6: the default zone of Fedora Server is `FedoraServer`. It permits `ssh`, `dhcpv6-client` and `cockpit`. The zone `public` of Fedora also permits `mdns` (`5353/udp`). The script removes all of them except `ssh`, as on each server (see [Only SSH and the listed ports](#only-ssh-and-the-listed-ports)).
+- Step 7: Fedora Server enables `cockpit.socket` on port `9090` of all addresses. The drop-in of [step 7](#cockpit-on-the-loopback-address) limits it to `127.0.0.1:9090`.
 - Step 8: the package is `dnf5-plugin-automatic` and the timer is `dnf5-automatic.timer`. The file `/etc/dnf/automatic.conf` does not exist after the installation. Copy it from the default file of `dnf5`:
 
   ```bash

@@ -6,3 +6,4 @@
 # Do not remove a rule only because it has no automatic fix. Correct those rules by hand.
 
 grub2_password   # The VPS starts through the console of the provider. A boot loader password can stop a recovery from that console. Physical access is not possible on a VPS.
+service_systemd-journal-upload_enabled   # A single VPS has no log server. Without a URL in /etc/systemd/journal-upload.conf, the service fails at each start. Remove this line if you have a log server, and set its URL.

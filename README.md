@@ -182,7 +182,7 @@ guide_serverHarden/
 ├── 03-workable-server.md      chapter 03
 ├── 04-podman-stack.md         chapter 04
 ├── server/                    the scripts that you run on the server
-├── tailoring/                 the rules that the scan changes or removes (input of scan.sh)
+├── tailoring/                 the rules that the scan changes or removes, and firewall.allow
 ├── docs/                      the writing rules (ASD-STE100) and the reference of immediate.sh
 ├── scripts/                   the scripts for developers (Podman, not the server)
 ├── lint/                      the lint container for developers
@@ -192,7 +192,7 @@ guide_serverHarden/
 | Folder | Contents |
 |--------|----------|
 | `server/` | `immediate.sh`, `scan.sh`, `remediate.sh` and `common.sh`. See [Scripts](#scripts). |
-| `tailoring/` | The tailoring files. `server/scan.sh` makes `tailoring.xml` from them. [Chapter 03](03-workable-server.md) gives the reason for each change. |
+| `tailoring/` | The tailoring files. `server/scan.sh` makes `tailoring.xml` from them. [Chapter 03](03-workable-server.md) gives the reason for each change. Also `firewall.allow`: the ports that the firewall permits in addition to SSH (empty by default, see [chapter 01, step 6](01-immediate-steps.md#only-ssh-and-the-listed-ports)). |
 | `docs/` | [ste100-checklist.md](docs/ste100-checklist.md): the rules for the text of the guide and of the scripts. [immediate-reference.md](docs/immediate-reference.md): the checks, the fixes and the tests of each step of `server/immediate.sh`. |
 | `scripts/` | The scripts for developers. See [Scripts for developers](#scripts-for-developers). |
 | `lint/` | `Containerfile` for the lint of the scripts and the Markdown files. |
