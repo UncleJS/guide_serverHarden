@@ -11,7 +11,7 @@ This chapter tells you what to set, so that the stack and the hardening operate 
 Rules for this chapter:
 
 - Run the commands on the server as `root`, unless the text says "as `<stack-user>`" or "on your computer".
-- "RHEL family" is AlmaLinux, Rocky Linux and RHEL, versions 9 and 10. "Ubuntu" is Ubuntu 24.04 LTS and 26.04 LTS. "Fedora" is Fedora Linux 44 and higher.
+- "RHEL family" is Rocky Linux, RHEL and AlmaLinux, versions 9 and 10. The main targets of this guide are Rocky Linux 10 and RHEL 10. "Ubuntu" is Ubuntu 24.04 LTS and 26.04 LTS. "Fedora" is Fedora Linux 44 and higher.
 - Each section gives the operating systems that it applies to. Fedora has no CIS scan in this guide. Thus the CIS items of [step 6](#6-cis-items-that-affect-rootless-podman) apply to Fedora only if you set them yourself.
 - Replace the values in `<...>` with your own values:
   - `<stack-user>` is the user that owns the stack. `<uid>` is the user ID of that user (`id -u <stack-user>`).
@@ -67,9 +67,10 @@ Quadlet `.pod` units are available from Podman 5.0. Podman 4 does not know the k
 
 | OS | Podman (package) | Quadlet `.pod` | CIS Level 1 Server scan |
 |----|------------------|----------------|-------------------------|
+| Rocky Linux 10.3, RHEL 10.3 | 6.1.4 (`appstream`) | Yes | Yes (tested in containers) |
+| Rocky Linux 9, RHEL 9 (not tested) | Podman 5 from RHEL 9.5 | Yes, with Podman 5 | Yes |
 | AlmaLinux 9.8 | 5.8.2 (`appstream`) | Yes | Yes |
 | AlmaLinux 10.2 | 5.8.2 (`appstream`) | Yes | Yes |
-| Rocky Linux 9, 10 and RHEL 9, 10 (not tested) | Podman 5 from RHEL 9.5 | Yes, with Podman 5 | Yes |
 | Ubuntu 24.04 LTS | 4.9.3 | No. Quadlet shows `unsupported key 'Pod' in group 'Container'`. | Yes |
 | Ubuntu 26.04 LTS | 5.7.0 | Yes | No. Release v0.1.82 has no CIS profile for 26.04. |
 | Fedora Linux 44 | 5.8.9 (`updates`) | Yes | No. The SCAP Security Guide has only a DRAFT CIS profile for Fedora. |
@@ -80,7 +81,7 @@ The results:
 - On Ubuntu, a stack with `.pod` units operates only on Ubuntu 25.04 or higher. Of the supported versions, only Ubuntu 26.04 is possible.
 - Ubuntu 26.04 has no CIS content. Thus, on Ubuntu, a server for the stack gets only the immediate steps of [chapter 01](01-immediate-steps.md).
 - Fedora Linux has no CIS scan in this guide. Thus, on Fedora, a server for the stack gets only the immediate steps of [chapter 01](01-immediate-steps.md#fedora-linux).
-- If a server for the stack must have the CIS scan, use AlmaLinux 9 or AlmaLinux 10.
+- If a server for the stack must have the CIS scan, use Rocky Linux 10 or RHEL 10.
 
 Make sure, on the server:
 
@@ -655,7 +656,7 @@ Rootless Podman writes the files of the images, the containers and the volumes w
 
 The effects on the scan of chapter 02 (RHEL family only. Ubuntu 26.04 and Fedora have no CIS scan):
 
-- The rule `no_files_unowned_by_user` and similar rules for files without a known owner or group can fail because of the files in `~<stack-user>/.local/share/containers`. These rules have no automatic fix. Look at the list of files in the report. If all files are in the container storage, the result is not a problem of the server. Write the reason in your list of known failures. See [Known failures](03-workable-server.md#known-failures).
+- The rules `no_files_or_dirs_unowned_by_user` and `no_files_or_dirs_ungroupowned` (version 10), `no_files_unowned_by_user` and `file_permissions_ungroupowned` (version 9), and similar rules for files without a known owner or group can fail because of the files in `~<stack-user>/.local/share/containers`. These rules have no automatic fix. Look at the list of files in the report. If all files are in the container storage, the result is not a problem of the server. Write the reason in your list of known failures. See [Known failures](03-workable-server.md#known-failures).
 - The rule `file_permissions_unauthorized_world_writable` has a fix. The fix can remove the write permission for all users from files in the container storage. Then a container can fail.
 
 **CAUTION:** Read the fix of `file_permissions_unauthorized_world_writable` in the fix script before you apply the remediation. If the fix touches `~<stack-user>/.local/share/containers`, remove the rule from the remediation or stop the stack before the remediation and make sure that the stack operates after it. See [step 8](#8-make-sure-that-the-stack-operates).
@@ -735,7 +736,7 @@ All supported operating systems use cgroups v2. Rootless Podman can set a limit 
 | AlmaLinux 9 | 252 | `memory pids` |
 | Rocky Linux 9, RHEL 9 (not tested) | 252 | `memory pids` (the same systemd version as AlmaLinux 9) |
 | AlmaLinux 10 | 257 | `memory pids cpu` |
-| Rocky Linux 10, RHEL 10 (not tested) | 257 | `memory pids cpu` (the same systemd version as AlmaLinux 10) |
+| Rocky Linux 10, RHEL 10 | 257 | `memory pids cpu` (the controllers were not examined, the same systemd version as AlmaLinux 10) |
 | Ubuntu 24.04 | 255 | `memory pids cpu` |
 | Ubuntu 26.04 | 259 | `memory pids cpu` |
 | Fedora Linux 44 | 259 | `memory pids cpu` |

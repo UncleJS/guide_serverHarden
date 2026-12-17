@@ -10,11 +10,11 @@ Rules for this chapter:
 
 - Read this chapter before [step 6](02-openscap-cis-l1.md#6-apply-the-remediation) of chapter 02.
 - Run the commands on the server as `root`, unless the text says "on your computer". Log in as the admin user and run `sudo -i`.
-- "RHEL family" is AlmaLinux, Rocky Linux and RHEL, versions 9 and 10.
+- "RHEL family" is Rocky Linux, RHEL and AlmaLinux, versions 9 and 10. The main targets of this guide are Rocky Linux 10 and RHEL 10.
 - This chapter applies to the RHEL family and Ubuntu 24.04 LTS. Ubuntu 26.04 LTS and Fedora Linux have no CIS scan in this guide. Thus this chapter does not apply to them.
 - Replace the values in `<...>` with your own values: `<admin>` is the name of the admin user, `<user>` is a user name, `<stamp>` is the time in a file name.
 - The rule IDs in this chapter are without the prefix `xccdf_org.ssgproject.content_rule_`.
-- The facts about the content are for the SCAP Security Guide 0.1.82. A different version can have different rules.
+- The facts about the content are for the SCAP Security Guide 0.1.83 on Rocky Linux 10 and RHEL 10, and 0.1.82 on AlmaLinux and Ubuntu 24.04. A different version can have different rules.
 - Make sure of each change on a test VPS from a snapshot before you change a production server.
 
 ## Table of Contents
@@ -37,7 +37,7 @@ Rules for this chapter:
   - [Partitions](#partitions)
   - [SSH access](#ssh-access)
   - [Mail](#mail)
-  - [PAM on AlmaLinux 10](#pam-on-almalinux-10)
+  - [PAM on version 10](#pam-on-version-10)
   - [Log service on the RHEL family](#log-service-on-the-rhel-family)
   - [Known failures](#known-failures)
 - [Firewall, time and log service on Ubuntu](#firewall-time-and-log-service-on-ubuntu)
@@ -87,13 +87,14 @@ The tailored profile has all rules of the profile, less the rules of the file `.
 
 | OS | Tailored profile ID | Rules of the tailored profile |
 |----|---------------------|-------------------------------|
+| Rocky Linux 10, RHEL 10 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 323 of 324 |
+| Rocky Linux 9, RHEL 9 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | Not tested |
 | AlmaLinux 9 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 294 of 295 |
 | AlmaLinux 10 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 323 of 324 |
-| Rocky Linux 9, 10 and RHEL 9, 10 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | Not tested |
 | Ubuntu 24.04 | `xccdf_org.ssgproject.content_profile_cis_level1_server_customized` | 406 of 408 |
 
-The RHEL family has one file for versions 9 and 10. AlmaLinux 9 and 10 have the rule `grub2_password`. Thus one rule is not selected on each version.
-Rocky Linux and RHEL have the rule `grub2_password` too. Thus expect one rule that is not selected, and a number of rules near the number of AlmaLinux with the same major version.
+The RHEL family has one file for versions 9 and 10. Each tested datastream has the rule `grub2_password`. Thus one rule is not selected on each version.
+For Rocky Linux 9 and RHEL 9, expect one rule that is not selected, and a number of rules near the number of AlmaLinux 9.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -243,16 +244,15 @@ The rules without an automatic fix in the content 0.1.82, for the tailored profi
 | [Partitions](#partitions) | `partition_for_dev_shm`, `partition_for_tmp` | The same | The same |
 | [SSH access](#ssh-access) | `sshd_limit_user_access` | The same | The same |
 | [Mail](#mail) | `has_nonlocal_mta` | The same | The same |
-| [PAM on AlmaLinux 10](#pam-on-almalinux-10) | (none) | `accounts_password_pam_unix_enabled` | (none) |
+| [PAM on version 10](#pam-on-version-10) | (none) | `accounts_password_pam_unix_enabled` | (none) |
 | [Log service on the RHEL family](#log-service-on-the-rhel-family) | `ensure_journald_and_rsyslog_not_active_together` | The same | (none) |
 | [Firewall, time and log service on Ubuntu](#firewall-time-and-log-service-on-ubuntu) | (none) | (none) | `firewall_single_service_active`, `ip6tables_rules_for_open_ports`, `iptables_rules_for_open_ports`, `logging_services_active`, `nftables_ensure_default_deny_policy`, `ntp_single_service_active`, `set_ip6tables_default_rule`, `set_iptables_default_rule`, `set_ufw_default_rule`, `ufw_rules_for_open_ports` |
 | Number of rules | 23 | 24 | 33 |
 
 A new version of the content can add a fix or remove one. Always use the `IS MISSING` lines of your own fix script.
 
-Rocky Linux and RHEL are not in the table, because they were not tested. They are in the RHEL family, and this section applies to them.
-Their datastreams (`ssg-rl9-ds.xml`, `ssg-rhel9-ds.xml` and the files for version 10) come from the same rules as the datastreams of AlmaLinux.
-Thus expect the list of the AlmaLinux column with the same major version (9 or 10). Use the procedure of each group for all operating systems of the RHEL family.
+Rocky Linux 10 and RHEL 10 (content 0.1.83) have the same 24 rules as the column AlmaLinux 10. This was tested in containers.
+Rocky Linux 9 and RHEL 9 were not tested. Expect the list of the column AlmaLinux 9. Use the procedure of each group for all operating systems of the RHEL family.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -454,9 +454,9 @@ For a different mail service, read its documentation. Chapter 01, [step 7](01-im
 
 [↑ Back to TOC](#table-of-contents)
 
-### PAM on AlmaLinux 10
+### PAM on version 10
 
-Rule: `accounts_password_pam_unix_enabled`. The rule wants the module `pam_unix` in the PAM configuration. On AlmaLinux 10, `authselect` controls the PAM configuration.
+Rule: `accounts_password_pam_unix_enabled`. The rule wants the module `pam_unix` in the PAM configuration. On Rocky Linux 10, RHEL 10 and AlmaLinux 10, `authselect` controls the PAM configuration.
 
 1. Show the profile of `authselect`, and make sure that the files agree with it:
 
@@ -489,7 +489,7 @@ Rule: `accounts_password_pam_unix_enabled`. The rule wants the module `pam_unix`
 
 Rule: `ensure_journald_and_rsyslog_not_active_together`.
 
-The rule wants only one log service: the journal or `rsyslog`. The journal always operates. Thus the rule fails if `rsyslog` is active. Many provider images of AlmaLinux have `rsyslog` active.
+The rule wants only one log service: the journal or `rsyslog`. The journal always operates. Thus the rule fails if `rsyslog` is active. Many provider images of the RHEL family have `rsyslog` active.
 
 1. Show the state of `rsyslog`:
 
@@ -535,16 +535,25 @@ Write a list of these rules in the file `/root/hardening/known-failures.txt`. Wr
 
 | Rule | Reason |
 |------|--------|
-| `partition_for_tmp`, `partition_for_dev_shm` | The VPS has one disk. Chapter 01 mounts `tmpfs` with the options. |
-| `no_files_unowned_by_user`, `file_permissions_ungroupowned`, and the same rules on AlmaLinux 10 | Only files in the container storage of rootless Podman. See [chapter 04](04-podman-stack.md#files-in-the-container-storage). |
+| `ensure_redhat_gpgkey_installed` | Rocky Linux only. The datastream `ssg-rl10-ds.xml` (0.1.83) looks for the GPG keys of Red Hat. A Rocky Linux server has the keys of Rocky Linux. The rule fails on each Rocky Linux 10 server. Do not install the keys of Red Hat. Examine by hand, see below. |
+| `partition_for_tmp`, `partition_for_dev_shm` | Only if the rule fails. The VPS has one disk. Chapter 01 mounts `tmpfs` with the options. A separate mount can be sufficient for the rule. A test in a container cannot show the result. Write the rule in the list only after a scan on the real server shows `fail`. |
+| Version 10: `no_files_or_dirs_unowned_by_user`, `no_files_or_dirs_ungroupowned`. Version 9: `no_files_unowned_by_user`, `file_permissions_ungroupowned` | Only files in the container storage of rootless Podman. See [chapter 04](04-podman-stack.md#files-in-the-container-storage). |
 | `ensure_journald_and_rsyslog_not_active_together` | Only if you selected option B of [Log service on the RHEL family](#log-service-on-the-rhel-family). |
-| `set_ufw_default_rule` | Only if it fails because of `allow (outgoing)`. See [ufw as the firewall](#ufw-as-the-firewall). |
+| `set_ufw_default_rule` | Ubuntu only. Only if it fails because of `allow (outgoing)`. See [ufw as the firewall](#ufw-as-the-firewall). |
 
-Example of the file:
+Examine `ensure_redhat_gpgkey_installed` by hand on Rocky Linux 10:
+
+```bash
+rpm -q gpg-pubkey --qf '%{VERSION}-%{RELEASE} %{SUMMARY}\n'
+grep -H '^gpgcheck' /etc/yum.repos.d/*.repo
+```
+
+Result: only keys with the summary `Release Engineering (Rocky Linux 10)`, and `gpgcheck=1` in each file. A key of a different source is a problem: find where it came from.
+
+Example of the file on Rocky Linux 10:
 
 ```text
-2026-11-12 14:05:09  partition_for_tmp     One disk. /tmp is tmpfs with nodev,nosuid,noexec (chapter 01 step 10).
-2026-11-12 14:05:09  partition_for_dev_shm One disk. /dev/shm is tmpfs with nodev,nosuid,noexec (chapter 01 step 10).
+2026-12-17 14:05:09  ensure_redhat_gpgkey_installed  Rocky Linux. ssg-rl10-ds.xml 0.1.83 looks for the Red Hat keys. Only Rocky Linux 10 keys are installed, gpgcheck=1.
 ```
 
 Compare the report of each scan with this list. A failed rule that is not in the list is a new problem.

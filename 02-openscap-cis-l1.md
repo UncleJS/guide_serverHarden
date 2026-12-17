@@ -10,7 +10,7 @@ Rules for this chapter:
 - Do [chapter 01](01-immediate-steps.md) first. The remediation of this chapter can lock you out if chapter 01 is not complete.
 - Run the commands on the server as `root`, unless the text says "on your computer". Log in as the admin user and run `sudo -i`.
 - Run the scripts from the folder `guide_serverHarden`. See [Copy the files to the server](README.md#copy-the-files-to-the-server).
-- "RHEL family" is AlmaLinux, Rocky Linux and RHEL, versions 9 and 10.
+- "RHEL family" is Rocky Linux, RHEL and AlmaLinux, versions 9 and 10. The main targets of this guide are Rocky Linux 10 and RHEL 10.
 - This chapter applies to the RHEL family and Ubuntu 24.04 LTS. Ubuntu 26.04 LTS and Fedora Linux have no CIS scan. See [Supported operating systems and content](#supported-operating-systems-and-content).
 - Replace the values in `<...>` with your own values: `<admin>` is the name of the admin user, `<server>` is the address of the server, `<stamp>` is the time in a file name.
 - The times in the file names are in UTC, in the format `yyyy-MM-dd_HH-mm-ss`.
@@ -108,10 +108,11 @@ Make sure that all lines of this list are true:
 
 | OS | Packages | Datastream (`DS`) | Profile ID (`PROFILE`) |
 |----|----------|-------------------|------------------------|
+| Rocky Linux 10 | `openscap-scanner`, `openscap-utils`, `scap-security-guide` (0.1.83) | `/usr/share/xml/scap/ssg/content/ssg-rl10-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_server_l1` |
+| RHEL 10 | The same packages (0.1.83) | `/usr/share/xml/scap/ssg/content/ssg-rhel10-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_server_l1` |
+| Rocky Linux 9, RHEL 9 (not tested) | The same packages | `/usr/share/xml/scap/ssg/content/ssg-rl9-ds.xml`, `ssg-rhel9-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_server_l1` |
 | AlmaLinux 9 | `openscap-scanner`, `openscap-utils`, `scap-security-guide` (0.1.82) | `/usr/share/xml/scap/ssg/content/ssg-almalinux9-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_server_l1` |
 | AlmaLinux 10 | The same packages | `/usr/share/xml/scap/ssg/content/ssg-almalinux10-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_server_l1` |
-| Rocky Linux 9, 10 (not tested) | The same packages | `/usr/share/xml/scap/ssg/content/ssg-rl9-ds.xml`, `ssg-rl10-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_server_l1` |
-| RHEL 9, 10 (not tested) | The same packages | `/usr/share/xml/scap/ssg/content/ssg-rhel9-ds.xml`, `ssg-rhel10-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_server_l1` |
 | Ubuntu 24.04 LTS | `openscap-scanner`, `openscap-utils`, `curl`, `unzip`. The content comes from the upstream release v0.1.82. | `/root/hardening/ssg-ubuntu2404-ds.xml` | `xccdf_org.ssgproject.content_profile_cis_level1_server` |
 | Ubuntu 26.04 LTS | None | None | None |
 | Fedora Linux 44 and higher | None | None | None |
@@ -122,8 +123,8 @@ Notes:
 - Ubuntu 24.04: Canonical has its own tool, `usg` (Ubuntu Security Guide), for servers with an Ubuntu Pro subscription. This guide does not use it.
 - Ubuntu 26.04: the release v0.1.82 has no CIS profile for 26.04. Do only the immediate steps of [chapter 01](01-immediate-steps.md) on such a server.
 - Fedora Linux: this guide has no CIS scan for Fedora. The SCAP Security Guide has only a DRAFT CIS profile for Fedora, and the guide does not use it. Do only the immediate steps of [chapter 01](01-immediate-steps.md#fedora-linux).
-- A rootless Podman stack with Quadlet `.pod` units, as in [chapter 04](04-podman-stack.md), must have Podman 5. Ubuntu 24.04 has Podman 4, thus such a stack is possible only on Ubuntu 25.04 or higher. Thus a server for a rootless Podman stack that must have the CIS scan must be AlmaLinux 9 or AlmaLinux 10.
-- The number of rules is different for each operating system: 295 rules on AlmaLinux 9, 324 rules on AlmaLinux 10 and 408 rules on Ubuntu 24.04 (version 0.1.82). The tailoring of this guide removes one rule on the RHEL family and two rules on Ubuntu 24.04.
+- A rootless Podman stack with Quadlet `.pod` units, as in [chapter 04](04-podman-stack.md), must have Podman 5. Ubuntu 24.04 has Podman 4, thus such a stack is possible only on Ubuntu 25.04 or higher. Thus a server for a rootless Podman stack that must have the CIS scan must be in the RHEL family. Use Rocky Linux 10 or RHEL 10.
+- The number of rules is different for each operating system: 324 rules on Rocky Linux 10 and RHEL 10 (version 0.1.83), 295 rules on AlmaLinux 9, 324 rules on AlmaLinux 10 and 408 rules on Ubuntu 24.04 (version 0.1.82). The tailoring of this guide removes one rule on the RHEL family and two rules on Ubuntu 24.04.
 
 [↑ Back to TOC](#table-of-contents)
 

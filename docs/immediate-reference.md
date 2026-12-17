@@ -646,11 +646,11 @@ Run the tests on a development computer with rootless Podman. Do not run them on
 ./tests/test-content.sh [--keep] [<os> ...]
 ```
 
-The names of the OS are `alma9`, `alma10`, `ubuntu2404`, `ubuntu2604`, `fedora44` and `fedora45`. Without a name, the script tests all six.
+The names of the OS are `rocky10`, `rhel10`, `alma9`, `alma10`, `ubuntu2404`, `ubuntu2604`, `fedora44` and `fedora45`. Without a name, the script tests all eight. `rocky10` and `rhel10` are the main targets.
 
 **The image.** `tests/Containerfile` builds one image for each OS:
 
-- The base image is pinned: `almalinux:9.8`, `almalinux:10.2`, `ubuntu:24.04`, `ubuntu:26.04`, `fedora:44`, `fedora:45`.
+- The base image is pinned: `quay.io/rockylinux/rockylinux:10.3`, `registry.access.redhat.com/ubi10/ubi:10.3` (UBI 10, no subscription), `almalinux:9.8`, `almalinux:10.2`, `ubuntu:24.04`, `ubuntu:26.04`, `fedora:44`, `fedora:45`.
 - The image of the RHEL family and Fedora has `openssh-server`, `sudo`, `iproute`, `procps-ng`, `findutils` and `diffutils` (from `dnf`).
 - The image of Ubuntu has `openssh-server`, `sudo`, `iproute2` and `procps` (`--no-install-recommends`). The build removes the package lists.
 - `ssh-keygen -A` makes the host keys.
@@ -689,7 +689,7 @@ Then the container does the tests of `scan.sh` and `remediate.sh`. They are not 
 
 These items are not tested on any OS:
 
-- Rocky Linux and RHEL.
+- Rocky Linux 9 and RHEL 9. Rocky Linux 10 and RHEL 10 are tested only in report mode (without `--apply`).
 - A real VPS, a VM or bare metal.
 - A reboot.
 - SELinux: `setenforce`, the change from `Disabled` and the relabel, `grubby`, `semanage` for an SSH port.

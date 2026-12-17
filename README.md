@@ -58,15 +58,16 @@ Run the commands of the guide on the VPS. Do not run them on a development compu
 
 | OS | `immediate.sh` | CIS Level 1 Server scan | SCAP content |
 |----|----------------|-------------------------|--------------|
+| **Rocky Linux 10 and RHEL 10 (main targets)** | Yes (tested in containers: `rockylinux:10.3` and UBI `ubi10/ubi:10.3`) | Yes (tested in containers) | Package `scap-security-guide` 0.1.83. Profile `xccdf_org.ssgproject.content_profile_cis_server_l1`. |
+| Rocky Linux 9 and RHEL 9 | Yes (not tested) | Yes (not tested, same profile ID) | Package `scap-security-guide`. |
 | AlmaLinux 9, 10 | Yes (tested in containers) | Yes | Package `scap-security-guide` 0.1.82. Profile `xccdf_org.ssgproject.content_profile_cis_server_l1`. |
-| Rocky Linux 9, 10 and RHEL 9, 10 | Yes (not tested) | Yes (not tested, same profile ID) | Package `scap-security-guide`. |
 | Ubuntu 24.04 LTS | Yes (tested in containers) | Yes | Upstream ComplianceAsCode release v0.1.82. The Ubuntu package `ssg-debderived` 0.1.71 has no content for 24.04. Profile `xccdf_org.ssgproject.content_profile_cis_level1_server`. |
 | Ubuntu 26.04 LTS | Yes (tested in containers) | No. Release v0.1.82 has no CIS profile for 26.04. | None |
 | Fedora Linux 44 and higher (Server and Workstation) | Yes (tested in containers on Fedora 44 and 45) | No. The SCAP Security Guide has only a DRAFT CIS profile for Fedora. The guide does not use it. | None |
 
 A stack with Quadlet `.pod` units must have Podman 5. Ubuntu 24.04 LTS has Podman 4. Thus, on Ubuntu, such a stack operates only on Ubuntu 25.04 or higher.
 Ubuntu 26.04 has no CIS content yet. Thus, on Ubuntu, a server for such a stack has no CIS scan until CIS content for 26.04 exists. Do only the immediate steps of chapter 01 on such a server.
-If a server for such a stack must have the CIS scan, use AlmaLinux 9 or AlmaLinux 10. See [chapter 04](04-podman-stack.md).
+If a server for such a stack must have the CIS scan, use Rocky Linux 10 or RHEL 10. See [chapter 04](04-podman-stack.md).
 
 Fedora Linux has no CIS scan in this guide. On Fedora, do only the immediate steps of chapter 01. `scan.sh` and `remediate.sh` stop with the message "No CIS profile".
 On Fedora Workstation, `immediate.sh` does not install or start an SSH server, and it does not disable the desktop services. See the Fedora notes in [chapter 01](01-immediate-steps.md#fedora-linux).
