@@ -132,7 +132,7 @@ The step is the same on all OS.
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on alma9, alma10, ubuntu2404, ubuntu2604, fedora44 and fedora45. In the container, the type is a container: the result is `WARN`. systemd does not operate: the result is `WARN`.
+- `test-content.sh` runs the step in report mode on rocky10, rhel10, alma9, alma10, ubuntu2404, ubuntu2604, fedora44 and fedora45. In the container, the type is a container: the result is `WARN`. systemd does not operate: the result is `WARN`.
 - Not tested: the `PASS` of a full VM, the `FAIL` of OpenVZ and LXC, bare metal.
 
 [↑ Back to TOC](#table-of-contents)
@@ -164,7 +164,7 @@ Manual work: the reboot. The `Fix:` line gives `systemctl reboot`. The script ne
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. The test image of Ubuntu has no package lists: the result is `FAIL`, and `/etc` does not change.
+- `test-content.sh` runs the step in report mode on the eight OS. The test image of Ubuntu has no package lists: the result is `FAIL`, and `/etc` does not change.
 - `--apply` on AlmaLinux 9 and 10 and Fedora 44 (systemd containers): `dnf upgrade` ran. A second run on AlmaLinux 9 and Fedora 44 made no changes.
 - Not tested: a reboot after the updates.
 
@@ -201,7 +201,7 @@ Manual work: the host name (`hostnamectl set-hostname <name>`). If more than one
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. Without systemd, the time service gives `INFO`.
+- `test-content.sh` runs the step in report mode on the eight OS. Without systemd, the time service gives `INFO`.
 - `--apply` in systemd containers: the time service did not start on AlmaLinux 9 and 10, Ubuntu 26.04 and Fedora 44. A container cannot set the clock (for example, `chronyd` has `ConditionCapability=CAP_SYS_TIME`). The script reports these changes as failed.
 - `--apply --only 2` on AlmaLinux 9 and Ubuntu 24.04: the time service failed. The script gave `Changes that failed: 1` and exit code 1. On Ubuntu 24.04, the script added the line to `/etc/hosts` and kept the copy `/etc/hosts.<yyyy-MM-dd_HH-mm-ss>.bak`.
 - Not tested: `passwd` on a terminal, a time service that synchronizes, a change of the time zone on a server.
@@ -325,7 +325,7 @@ Manual work: the `Include` line, and the files that sort before `01-hardening.co
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS (the image has `openssh-server` and host keys from `ssh-keygen -A`).
+- `test-content.sh` runs the step in report mode on the eight OS (the image has `openssh-server` and host keys from `ssh-keygen -A`).
 - AlmaLinux 9, `--apply`: the drop-in was written, `sshd -t` and the reload passed. All items of step 4 were `PASS` in the report after the changes.
 - AlmaLinux 10, with an admin user without a key: the script refused the change.
 - Ubuntu 24.04, `--ssh-port 2222`: the script made `/run/sshd` and wrote `Port 2222`. It restarted `ssh.socket`, and `sshd` listened on `0.0.0.0:2222` and `[::]:2222`.
@@ -361,7 +361,7 @@ The step is the same on all OS.
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS.
+- `test-content.sh` runs the step in report mode on the eight OS.
 - Not tested: a server of a provider with its agents and keys.
 
 [↑ Back to TOC](#table-of-contents)
@@ -409,7 +409,7 @@ Manual work: port ranges in a zone that is not `FedoraWorkstation`, `dhcpv6-clie
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS.
+- `test-content.sh` runs the step in report mode on the eight OS.
 - AlmaLinux 9 and 10, `--apply`: the script installed `firewalld`, added the SSH rule and removed `cockpit`. `firewalld` did not start in the container. The script reports this change as failed.
 - Ubuntu 24.04, `--ssh-port 2222`: the script installed `ufw`, set the defaults, and permitted `2222` and `22`. `ufw enable` failed in the container.
 - Fedora 44: the script set the default zone `public`, with SSH.
@@ -448,7 +448,7 @@ Manual work: a mail server that is not `postfix`, and each other open socket.
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. Without systemd, the units give `INFO`.
+- `test-content.sh` runs the step in report mode on the eight OS. Without systemd, the units give `INFO`.
 - Fedora Workstation (simulated, `avahi-daemon` and `cups` on): the units stayed on, with `INFO`.
 - Not tested: the `postfix` change, an MTA that is not `postfix`.
 
@@ -492,7 +492,7 @@ Manual work: the automatic updates of GNOME Software on a Fedora desktop.
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS.
+- `test-content.sh` runs the step in report mode on the eight OS.
 - AlmaLinux 9 and 10, `--apply`: the script wrote the configuration and started `dnf-automatic.timer`.
 - Fedora 44, `--apply`: the script installed `dnf5-plugin-automatic`, copied the configuration from `/usr/share/dnf5/dnf5-plugins/automatic.conf` and started `dnf5-automatic.timer`.
 - Ubuntu 24.04 and 26.04, `--apply`: the script installed and configured `unattended-upgrades`.
@@ -535,7 +535,7 @@ Manual work:
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. In a container, the result is `INFO`.
+- `test-content.sh` runs the step in report mode on the eight OS. In a container, the result is `INFO`.
 - Not tested: `setenforce`, the change from `Disabled` and the relabel, `grubby`, AppArmor and the change of the unit `apparmor`. A container has no kernel of its own, and the step stops in a container.
 
 [↑ Back to TOC](#table-of-contents)
@@ -572,7 +572,7 @@ Manual work: the reboot for `/tmp`, swap on a file system that is not `ext4` or 
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. In a container, swap gives `INFO`, and `/dev/shm` is a `tmpfs` mount with the three options (`PASS`).
+- `test-content.sh` runs the step in report mode on the eight OS. In a container, swap gives `INFO`, and `/dev/shm` is a `tmpfs` mount with the three options (`PASS`).
 - AlmaLinux 9 and 10, Ubuntu 24.04 and 26.04, Fedora 44, `--apply`: the script wrote the journal file and the line for `/tmp` in `/etc/fstab`, with a `.bak` copy.
 - Fedora 44: `mount -o remount /tmp` stopped with "permission denied" in the container.
 - AlmaLinux 9 and Ubuntu 24.04, `--apply --only 10`: the script wrote the line for `/tmp` in `/etc/fstab`. The remount failed with "permission denied". The script logged `done, a reboot is necessary`, `0 failed`, and exit code 0. A second run (`WARN`) gave the same result.

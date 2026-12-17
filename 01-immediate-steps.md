@@ -377,7 +377,7 @@ Programs on the internet try passwords on each SSH server, all the time. With th
 The file name of the settings is important. For each setting, `sshd` uses the first value that it reads.
 The file `/etc/ssh/sshd_config` reads the files in `/etc/ssh/sshd_config.d/` in the sequence of their names, before its own settings.
 Many provider images have the file `/etc/ssh/sshd_config.d/50-cloud-init.conf` with `PasswordAuthentication yes`.
-On AlmaLinux 9 and 10, the directory can also have the file `25-permitrootlogin.conf` with `PermitRootLogin yes`. An installer can write the same line in `01-permitrootlogin.conf`.
+On Rocky Linux 10 and RHEL 10, the package `openssh-server` puts only `40-redhat-crypto-policies.conf` and `50-redhat.conf` in the directory. On AlmaLinux 9 and 10, the directory can also have the file `25-permitrootlogin.conf` with `PermitRootLogin yes`. On all of the RHEL family, an installer can write the same line in `01-permitrootlogin.conf`.
 Thus the file name of this step must sort before these names. The name `01-hardening.conf` sorts before `01-permitrootlogin.conf`, `25-` and `50-`.
 After the remediation of [chapter 02](02-openscap-cis-l1.md#5-make-the-fix-script-and-read-it), the directory also has the files `00-complianceascode-hardening.conf` and `01-complianceascode-reinforce-os-defaults.conf`. These names sort before `01-hardening.conf`. This is not a problem: the remediation writes `PermitRootLogin no` and no line `AllowUsers`. Thus the values of this step stay in effect.
 The remediation removes the lines `PermitRootLogin` and `MaxAuthTries` from `01-hardening.conf` and writes the same values in `00-complianceascode-hardening.conf`. Do not delete that file. See [Undo an SSH drop-in file](03-workable-server.md#undo-an-ssh-drop-in-file).
@@ -782,7 +782,7 @@ sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
 systemctl enable --now dnf-automatic.timer
 ```
 
-- AlmaLinux 10 uses `dnf` version 4, the same as AlmaLinux 9. It does not use `dnf5`.
+- Rocky Linux 10, RHEL 10 and AlmaLinux 10 use `dnf` version 4 (4.20), the same as version 9. They do not use `dnf5`.
 - The timer `dnf-automatic.timer` uses the settings of `/etc/dnf/automatic.conf`. It starts each day at 06:00:00, with a random delay of up to 60 minutes.
 - Do not also enable `dnf-automatic-install.timer`, `dnf-automatic-download.timer` or `dnf-automatic-notifyonly.timer`. Those timers override the settings of the file.
 - The default `reboot = never` stays. The server does not reboot automatically.
@@ -1087,7 +1087,7 @@ findmnt -n -o FSTYPE,OPTIONS /dev/shm
 
 Result: two lines that start with `tmpfs`. Each line contains `nosuid`, `nodev` and `noexec`.
 
-On AlmaLinux 9, AlmaLinux 10 and Ubuntu 26.04, systemd has its own unit `tmp.mount` with `nosuid` and `nodev`, but without `noexec`. On Ubuntu 26.04, that unit is active by default. The line in `/etc/fstab` replaces that unit.
+On Rocky Linux 10, RHEL 10, AlmaLinux 9, AlmaLinux 10 and Ubuntu 26.04, systemd has its own unit `tmp.mount` with `nosuid` and `nodev`, but without `noexec`. On Ubuntu 26.04, that unit is active by default. The line in `/etc/fstab` replaces that unit.
 
 [Chapter 03](03-workable-server.md) gives the settings that keep the server workable after the CIS remediation.
 

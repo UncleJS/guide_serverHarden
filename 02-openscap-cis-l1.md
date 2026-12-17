@@ -161,7 +161,7 @@ Result: the packages are installed. The directory `/root/hardening` exists with 
 3. Set the variables for the manual commands of this chapter. Use the datastream of your operating system from the table:
 
    ```bash
-   DS=/usr/share/xml/scap/ssg/content/ssg-almalinux9-ds.xml
+   DS=/usr/share/xml/scap/ssg/content/ssg-rl10-ds.xml
    PROFILE=xccdf_org.ssgproject.content_profile_cis_server_l1
    ```
 

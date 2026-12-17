@@ -147,7 +147,7 @@ The tailoring does not change these values. The values come from the profile. Th
 | Shell timeout (`TMOUT`) | 900 seconds (15 minutes) | 900 seconds (15 minutes) |
 | umask | `027` | `027` |
 | Minimum password length | 14 | 14 |
-| Password hash (`ENCRYPT_METHOD` in `/etc/login.defs`) | SHA512 (AlmaLinux 9), YESCRYPT (AlmaLinux 10) | SHA512 |
+| Password hash (`ENCRYPT_METHOD` in `/etc/login.defs`) | YESCRYPT (Rocky Linux 10, RHEL 10, AlmaLinux 10), SHA512 (AlmaLinux 9) | SHA512 |
 | SSH `ClientAliveInterval` | 300 seconds | 300 seconds |
 | SSH `ClientAliveCountMax` | 1 | 3 |
 | SSH `MaxAuthTries` | 4 | 4 |
@@ -233,11 +233,11 @@ Use this table for the decision. It gives more detail for the rules without a fi
 
 ### Lists for each operating system
 
-The rules without an automatic fix in the content 0.1.82, for the tailored profile:
+The rules without an automatic fix for the tailored profile. The content is 0.1.83 on Rocky Linux 10 and RHEL 10, and 0.1.82 on AlmaLinux and Ubuntu:
 
-| Group | AlmaLinux 9 | AlmaLinux 10 | Ubuntu 24.04 |
+| Group | AlmaLinux 9 | Rocky Linux 10, RHEL 10, AlmaLinux 10 | Ubuntu 24.04 |
 |-------|-------------|--------------|--------------|
-| [Accounts and groups](#accounts-and-groups) | `accounts_password_all_shadowed`, `accounts_password_last_change_is_in_past`, `accounts_root_gid_zero`, `account_unique_id`, `account_unique_name`, `gid_passwd_group_same`, `groups_no_zero_gid_except_root`, `group_unique_id`, `no_invalid_shell_accounts_unlocked` | The same, and `group_unique_name` | The same as AlmaLinux 10 |
+| [Accounts and groups](#accounts-and-groups) | `accounts_password_all_shadowed`, `accounts_password_last_change_is_in_past`, `accounts_root_gid_zero`, `account_unique_id`, `account_unique_name`, `gid_passwd_group_same`, `groups_no_zero_gid_except_root`, `group_unique_id`, `no_invalid_shell_accounts_unlocked` | The same, and `group_unique_name` | The same as version 10 |
 | [Root password](#root-password) | `ensure_root_password_configured` | `ensure_root_password_configured` | `ensure_root_access_controlled` |
 | [File ownership and files in home directories](#file-ownership-and-files-in-home-directories) | `file_permissions_ungroupowned`, `no_files_unowned_by_user`, `no_forward_files`, `no_netrc_files` | `no_files_or_dirs_ungroupowned`, `no_files_or_dirs_unowned_by_user`, `no_forward_files`, `no_netrc_files`, `no_rhost_files` | `file_permissions_ungroupowned`, `no_files_unowned_by_user`, `no_forward_files`, `no_netrc_files` |
 | [PATH of root](#path-of-root) | `accounts_root_path_dirs_no_write`, `no_dirs_unowned_by_root`, `root_path_all_dirs`, `root_path_no_dot` | `accounts_root_path_dirs_no_write`, `root_path_no_dot` | The same as AlmaLinux 9 |
@@ -251,7 +251,7 @@ The rules without an automatic fix in the content 0.1.82, for the tailored profi
 
 A new version of the content can add a fix or remove one. Always use the `IS MISSING` lines of your own fix script.
 
-Rocky Linux 10 and RHEL 10 (content 0.1.83) have the same 24 rules as the column AlmaLinux 10. This was tested in containers.
+Rocky Linux 10, RHEL 10 and AlmaLinux 10 have the same 24 rules. This was tested in containers.
 Rocky Linux 9 and RHEL 9 were not tested. Expect the list of the column AlmaLinux 9. Use the procedure of each group for all operating systems of the RHEL family.
 
 [↑ Back to TOC](#table-of-contents)
