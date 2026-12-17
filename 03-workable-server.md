@@ -534,14 +534,16 @@ The rule wants only one log service: the journal or `rsyslog`. The journal alway
 
    Result: `active` or `inactive`. If the result is `inactive`, the rule passes.
 
-2. Select one of the options:
+2. The standard of this guide is option A, on each server of the RHEL family:
 
    | Option | What you do | Effect |
    |--------|-------------|--------|
-   | A: journal only | Stop `rsyslog`. | The rule passes. No new lines go to `/var/log/messages` and `/var/log/secure`. |
-   | B: journal and `rsyslog` | Keep `rsyslog`. | The rule fails. Write it in the list of [Known failures](#known-failures). |
+   | A: journal only (the standard) | Stop `rsyslog`. | The rule passes. No new lines go to `/var/log/messages` and `/var/log/secure`. |
+   | B: journal and `rsyslog` | Keep `rsyslog`. | The rule fails. Write it in the list of [Known failures](#known-failures). Use option B only if a program must read `/var/log/messages` or `/var/log/secure`. |
 
-For option A, do these steps:
+   Step 10 of `server/immediate.sh` does option A: it stops and disables `rsyslog` when the journal is persistent. The package stays installed. Thus the rules `rsyslog_files_*` and `rsyslog_filecreatemode` still examine the files of `rsyslog`, and they pass.
+
+For option A, do these steps (or run `server/immediate.sh --apply --only 10`):
 
 1. Make sure that the journal is persistent, as in [step 10](01-immediate-steps.md#journal) of chapter 01:
 
@@ -573,7 +575,7 @@ Write a list of these rules in the file `/root/hardening/known-failures.txt`. Wr
 | `ensure_redhat_gpgkey_installed` | Rocky Linux only. The datastream `ssg-rl10-ds.xml` (0.1.83) looks for the GPG keys of Red Hat. A Rocky Linux server has the keys of Rocky Linux. The rule fails on each Rocky Linux 10 server. Do not install the keys of Red Hat. Examine by hand, see below. |
 | `partition_for_tmp`, `partition_for_dev_shm` | Only if the rule fails. The VPS has one disk. Chapter 01 mounts `tmpfs` with the options. A separate mount can be sufficient for the rule. A test in a container cannot show the result. Write the rule in the list only after a scan on the real server shows `fail`. |
 | Version 10: `no_files_or_dirs_unowned_by_user`, `no_files_or_dirs_ungroupowned`. Version 9: `no_files_unowned_by_user`, `file_permissions_ungroupowned` | Only files in the container storage of rootless Podman. See [chapter 04](04-podman-stack.md#files-in-the-container-storage). |
-| `ensure_journald_and_rsyslog_not_active_together` | Only if you selected option B of [Log service on the RHEL family](#log-service-on-the-rhel-family). |
+| `ensure_journald_and_rsyslog_not_active_together` | Only if you selected option B of [Log service on the RHEL family](#log-service-on-the-rhel-family). The standard is option A. |
 | `set_ufw_default_rule` | Ubuntu only. Only if it fails because of `allow (outgoing)`. See [ufw as the firewall](#ufw-as-the-firewall). |
 
 Examine `ensure_redhat_gpgkey_installed` by hand on Rocky Linux 10:

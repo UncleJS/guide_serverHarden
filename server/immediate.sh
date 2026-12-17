@@ -45,7 +45,8 @@
 # 3 admin user, 4 SSH daemon, 5 unknown keys and users (report only),
 # 6 firewall (only SSH and the ports of tailoring/firewall.allow),
 # 7 services (Cockpit only on 127.0.0.1), 8 automatic updates, 9 SELinux or AppArmor,
-# 10 journal, swap, /tmp and /dev/shm, 11 fail2ban (optional: only with --only 11).
+# 10 journal (RHEL family: the only log service), swap, /tmp and /dev/shm,
+# 11 fail2ban (optional: only with --only 11).
 # Step 12 (backups) is manual work. The script has no step 12.
 #
 # Exit codes:
@@ -1904,6 +1905,20 @@ fix_journal() {
   fi
 }
 
+# RHEL family and Fedora: the journal is the only log service (CIS rule
+# ensure_journald_and_rsyslog_not_active_together). The package rsyslog stays installed.
+fix_rsyslog_off() {
+  if ! grep -qx 'Storage=persistent' "$JOURNAL_CONF" 2>/dev/null || [[ ! -d /var/log/journal ]]; then
+    log "The journal is not persistent. The script does not stop rsyslog. First do the change for the journal."
+    return 1
+  fi
+  systemctl disable --now rsyslog.service || return 1
+  if unit_active rsyslog.service; then
+    log "rsyslog is still active. Examine: systemctl status rsyslog"
+    return 1
+  fi
+}
+
 fix_swapfile() {
   local fstype avail
   [[ ! -e /swapfile ]] || { log "The file /swapfile exists. The script does not change it."; return 1; }
@@ -2016,6 +2031,18 @@ step_10() {
     fail "The journal is not persistent with a limit: ${JOURNAL_CONF} or /var/log/journal does not exist."
     fix_hint "Write ${JOURNAL_CONF} (chapter 01, step 10), then: systemctl restart systemd-journald"
     want_fix "Write ${JOURNAL_CONF} and restart systemd-journald" fix_journal
+  fi
+
+  # RHEL family and Fedora: the journal only. On Ubuntu, the CIS profile wants rsyslog (chapter 03).
+  if [[ "$OS_FAMILY" == rhel ]] && systemd_up \
+     && [[ -n "$(systemctl list-unit-files --no-legend rsyslog.service 2>/dev/null)" ]]; then
+    if [[ "$(unit_state rsyslog.service)" == enabled ]] || unit_active rsyslog.service; then
+      fail "rsyslog is enabled or active. The journal must be the only log service (CIS: ensure_journald_and_rsyslog_not_active_together)."
+      fix_hint "Make sure that the journal is persistent, then: systemctl disable --now rsyslog"
+      want_fix "Stop and disable rsyslog. The journal is the only log service" fix_rsyslog_off
+    else
+      pass "rsyslog is not enabled and not active. The journal is the only log service."
+    fi
   fi
 
   if ((IN_CONTAINER)); then

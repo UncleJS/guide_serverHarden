@@ -560,17 +560,19 @@ Chapter 01: [10. Journal, swap, /tmp and /dev/shm](../01-immediate-steps.md#10-j
 | Item | Command or file | Result |
 |------|-----------------|--------|
 | Journal | `/etc/systemd/journald.conf.d/10-hardening.conf` has the line `Storage=persistent`, and `/var/log/journal` exists | Both: `PASS`. Else `FAIL`. |
+| `rsyslog` | `rsyslog.service`: enabled or active | RHEL family and Fedora, with systemd, if the unit exists. Enabled or active: `FAIL`. Else `PASS`. Not examined on Ubuntu (the CIS profile wants `rsyslog`). |
 | Swap | `swapon --show` | In a container: `INFO`. Swap: `PASS`. No swap and less than 4 GB (3906250 KiB) of memory: `FAIL`. No swap and 4 GB or more: `WARN`. |
 | `/tmp` | `findmnt /tmp` and `/etc/fstab` | The mount is `tmpfs` with `nosuid`, `nodev` and `noexec`: `PASS`. The mount is a separate partition (not `tmpfs`) with the three options: `PASS`. CIS accepts this. Else, `/etc/fstab` has a correct line: `WARN`. A separate partition (a mount or a line in `/etc/fstab` that is not `tmpfs`) without the three options: `FAIL`, manual work. Else `FAIL`. |
 | `/dev/shm` | `findmnt /dev/shm` and `/etc/fstab` | The same as `/tmp`. |
 
-The step is the same on all OS. On Ubuntu 26.04 and Fedora, `/tmp` is often a `tmpfs` mount of `tmp.mount`, without `noexec`.
+The step is the same on all OS, except `rsyslog`. On Ubuntu 26.04 and Fedora, `/tmp` is often a `tmpfs` mount of `tmp.mount`, without `noexec`.
 
 **Fixes with --apply.**
 
 | Item | Change | Conditions |
 |------|--------|------------|
 | Journal | `mkdir -p /var/log/journal`. Write `10-hardening.conf`, mode `0644`: `[Journal]`, `Storage=persistent`, `SystemMaxUse=500M`, `Compress=yes`. Then `systemctl restart systemd-journald`. | `FAIL`. |
+| `rsyslog` | `systemctl disable --now rsyslog.service`. The package stays. | `FAIL`. The script refuses if the journal is not persistent (the journal change comes first). The change fails if `rsyslog` is still active. |
 | Swap | `install -m 0600` an empty `/swapfile`, `dd` 2048 MiB, `mkswap`, `restorecon /swapfile` (if SELinux operates), `swapon`. Add `/swapfile  none  swap  sw  0  0` to `/etc/fstab` (with a `.bak` copy), if the line is not there. If the last line of `/etc/fstab` has no newline, the script adds one first. | `FAIL` or `WARN`. The script refuses if `/swapfile` exists, if `/` is not `ext4` or `xfs`, or if `/` has 3 GiB of free space or less. |
 | `/tmp`, `FAIL` | Write in `/etc/fstab`: `tmpfs  /tmp  tmpfs  rw,nosuid,nodev,noexec,relatime,mode=1777,size=<size>  0  0`. The size is `512M` with less than 2 GB (1953125 KiB) of memory, else `2G`. Then `systemctl daemon-reload`. If `/tmp` is a `tmpfs` mount now: `mount -o remount /tmp`. | `FAIL`. If `/tmp` is not a `tmpfs` mount, or the remount fails, the script logs `done, a reboot is necessary`. This is not a failed change, and the exit code does not change. |
 | `/tmp`, `WARN` | `systemctl daemon-reload`, then `mount -o remount /tmp` | `WARN`, and `/tmp` is a `tmpfs` mount now. Else the `Fix:` line is `systemctl reboot`, and the script makes no change. If the remount fails, the script logs `done, a reboot is necessary`. This is not a failed change. |
@@ -587,6 +589,7 @@ Manual work: the reboot for `/tmp`, swap on a file system that is not `ext4` or 
 - AlmaLinux 9 and 10, Ubuntu 24.04 and 26.04, Fedora 44, `--apply`: the script wrote the journal file and the line for `/tmp` in `/etc/fstab`, with a `.bak` copy.
 - Fedora 44: `mount -o remount /tmp` stopped with "permission denied" in the container.
 - AlmaLinux 9 and Ubuntu 24.04, `--apply --only 10`: the script wrote the line for `/tmp` in `/etc/fstab`. The remount failed with "permission denied". The script logged `done, a reboot is necessary`, `0 failed`, and exit code 0. A second run (`WARN`) gave the same result.
+- Rocky Linux 10.3 (VM), `rsyslog` active and enabled, persistent journal: `FAIL`. `--apply` stopped and disabled `rsyslog`; the package stayed. Then the CIS scan gave `pass` for `ensure_journald_and_rsyslog_not_active_together`, `rsyslog_files_*`, `rsyslog_filecreatemode` and `journald_storage`. Only `ensure_redhat_gpgkey_installed` failed (293 pass, 1 fail).
 - Not tested: a real swap file, a remount of `/tmp` that operates, the remount of `/dev/shm`, a reboot with the new `/etc/fstab`.
 
 [↑ Back to TOC](#table-of-contents)
