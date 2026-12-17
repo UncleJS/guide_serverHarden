@@ -41,7 +41,8 @@
 #   --only <n,n,...>     Do only the steps with these numbers (0 to 11). Example: --only 4,6
 #   -h, --help           Show this help.
 #
-# Steps: 0 before you start, 1 updates, 2 root password, time and host name,
+# Steps: 0 before you start, 1 SSH keys of the admin user and updates,
+# 2 root password, time and host name,
 # 3 admin user, 4 SSH daemon, 5 unknown keys and users (report only),
 # 6 firewall (only SSH and the ports of tailoring/firewall.allow),
 # 7 services (Cockpit only on 127.0.0.1), 8 automatic updates, 9 SELinux or AppArmor,
@@ -329,9 +330,40 @@ fix_upgrade() {
   fi
 }
 
+# step_1_keys: before any change, make sure that the admin user can log in with an SSH key.
+# Step 4 stops the root login and the password login through SSH. Without a key that sshd
+# accepts, only the console of the provider is left. A second key is the backup.
+step_1_keys() {
+  local members problem n
+  if [[ -z "$ADMIN_USER" ]]; then
+    members="$(getent group "$ADMIN_GROUP" | cut -d: -f4 | tr ',' ' ' || true)"
+    warn "No admin user is given. The script cannot examine the SSH keys. Members of the group ${ADMIN_GROUP}: ${members:-none}."
+    fix_hint "Run the script again with --admin-user <name>."
+    return 0
+  fi
+  if ! user_exists "$ADMIN_USER"; then
+    fail "The user ${ADMIN_USER} does not exist. Make the user and add your SSH key before step 4 (chapter 01, step 3)."
+    fix_hint "Step 3 makes the user. Then on your computer: ssh-copy-id -i ~/.ssh/id_ed25519.pub ${ADMIN_USER}@<server>"
+    return 0
+  fi
+  if ! problem="$(user_key_problem "$ADMIN_USER")"; then
+    fail "${problem} After step 4, the admin user cannot log in without a key."
+    fix_hint "On your computer: ssh-copy-id -i ~/.ssh/id_ed25519.pub ${ADMIN_USER}@<server> (chapter 01, step 3)"
+    return 0
+  fi
+  n="$(key_count "$(user_home "$ADMIN_USER")/.ssh/authorized_keys")"
+  if ((n >= 2)); then
+    pass "The user ${ADMIN_USER} has ${n} SSH keys that sshd can use."
+  else
+    warn "The user ${ADMIN_USER} has only 1 SSH key. If you lose it, only the console of the provider is left. Add a second key (backup)."
+    fix_hint "On your computer: ssh-copy-id -i ~/.ssh/<backup-key>.pub ${ADMIN_USER}@<server> (chapter 01, step 3)"
+  fi
+}
+
 step_1() {
   STEP=1
   local rc=0 out="" n lists=""
+  step_1_keys
   if [[ "$OS_FAMILY" == rhel ]]; then
     out="$(timeout 900 dnf -q check-update 2>/dev/null)" || rc=$?
     if ((rc == 0)); then

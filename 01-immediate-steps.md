@@ -33,8 +33,11 @@ Rules for this chapter:
 - [Quick path](#quick-path)
 - [0. Before you start](#0-before-you-start)
 - [1. Update all packages](#1-update-all-packages)
+  - [Key access before all changes](#key-access-before-all-changes)
+  - [Updates](#updates)
 - [2. Root password, time and host name](#2-root-password-time-and-host-name)
 - [3. Admin user with an SSH key](#3-admin-user-with-an-ssh-key)
+  - [Add a key to a hardened server](#add-a-key-to-a-hardened-server)
 - [4. SSH daemon](#4-ssh-daemon)
   - [Optional: a different SSH port](#optional-a-different-ssh-port)
 - [5. Unknown keys, users and agents](#5-unknown-keys-users-and-agents)
@@ -168,6 +171,38 @@ Make sure:
 [↑ Back to TOC](#table-of-contents)
 
 ## 1. Update all packages
+
+### Key access before all changes
+
+Before you change the server, make sure that you cannot lock yourself out. Step 4 stops the `root` login and the password login through SSH. After step 4, only an SSH key opens the server. Without a key, only the console of the provider is left.
+
+Make sure that:
+
+- the admin user has your SSH key in `~/.ssh/authorized_keys`, and you can log in with it (see [step 3](#3-admin-user-with-an-ssh-key));
+- the admin user has a second key, the backup: a key of a second computer, or a key that you keep offline. If you lose the first key, the second key opens the server;
+- you know how to log in through the console of the provider.
+
+On the server, count the keys of the admin user:
+
+```bash
+grep -cE '^[[:space:]]*[^#[:space:]]' /home/<admin>/.ssh/authorized_keys
+```
+
+Result: `2` or more.
+
+Step 1 of the script `server/immediate.sh` does this check first, if you give `--admin-user <name>`:
+
+| Result | Meaning |
+|--------|---------|
+| `PASS` | The admin user has two keys or more, and `sshd` can use them. |
+| `WARN` | The admin user has only one key. Add a second key. Or: no `--admin-user` is given. |
+| `FAIL` | The user does not exist, has no key, or `sshd` refuses the key (owner or mode of the home directory, `~/.ssh` or `authorized_keys`). Do [step 3](#3-admin-user-with-an-ssh-key) before step 4. |
+
+The script cannot add a key: only you have the public key. Step 4 of the script does not change SSH if the admin user has no key that `sshd` can use.
+
+[↑ Back to TOC](#table-of-contents)
+
+### Updates
 
 A provider image can be many months old. It does not have the security updates that came after the image was made.
 
@@ -367,6 +402,47 @@ sudo -v
 ```
 
 Result: `id` shows the group `wheel` (RHEL family) or `sudo` (Ubuntu). `sudo -v` asks for the password of the admin user and then prints nothing.
+
+Add the second key (the backup) now, in the same way. See [Key access before all changes](#key-access-before-all-changes).
+
+[↑ Back to TOC](#table-of-contents)
+
+### Add a key to a hardened server
+
+After step 4, the server refuses the password login through SSH. Thus `ssh-copy-id` with a password does not operate. To add a key, for example of a new computer, use one of these ways.
+
+**With a key that operates.** On a computer that can log in, send the new public key to the server:
+
+```bash
+ssh <admin>@<server> 'cat >> ~/.ssh/authorized_keys' < new-key.pub
+```
+
+Here `new-key.pub` is the public key file of the new computer. Copy it to this computer first. It is not secret.
+
+**Without a key that operates: the console of the provider.** The console does not use SSH. There, the password login operates. Log in as the admin user and add the one line of the public key:
+
+```bash
+printf '%s\n' '<public-key-line>' >> ~/.ssh/authorized_keys
+chmod 0600 ~/.ssh/authorized_keys
+```
+
+On the RHEL family, also run `restorecon -R ~/.ssh`.
+
+Then, on the new computer, make sure that the key operates:
+
+```bash
+ssh -o PasswordAuthentication=no -i ~/.ssh/<new-key> <admin>@<server>
+```
+
+`-i` is necessary only if the key file does not have a standard name, for example `~/.ssh/id_ed25519`. For a key with a different name, you can add these lines to `~/.ssh/config` on your computer:
+
+```text
+Host <server>
+    User <admin>
+    IdentityFile ~/.ssh/<new-key>
+```
+
+To remove a key, for example of a lost computer, remove its line from `~/.ssh/authorized_keys` on the server. Do this in a session that uses a different key.
 
 [↑ Back to TOC](#table-of-contents)
 
