@@ -145,6 +145,7 @@ Chapter 01: [1. Update all packages](../01-immediate-steps.md#1-update-all-packa
 
 | Item | Command or file | Result | OS |
 |------|-----------------|--------|----|
+| SSH keys of the admin user (first check) | `--admin-user`, `~/.ssh/authorized_keys`, the same test as step 4 (`user_key_problem`: owner, modes, `AuthorizedKeysFile`) | No `--admin-user`: `WARN`. The user does not exist, has no key, or `sshd` refuses the key: `FAIL`. One key: `WARN`, add a second key. Two keys or more: `PASS`. No fix: only you have the public key. | All |
 | Updates | `timeout 900 dnf -q check-update` | Exit code 0: `PASS`. Exit code 100: `FAIL`, with the number of packages. Other code: `WARN`. | RHEL family, Fedora |
 | Package lists | `/var/lib/apt/lists/*_Packages*` | No list: `FAIL`. | Ubuntu |
 | Updates | `apt-get -s full-upgrade`: the number of `Inst` lines | 0: `PASS`. More: `FAIL`, with the number and the date (UTC) of the lists. The script uses the lists on the server. It does not run `apt-get update` in report mode. | Ubuntu |
