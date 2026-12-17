@@ -1068,6 +1068,19 @@ journalctl --disk-usage
 
 Result: the directory `/var/log/journal` exists, and the journal uses less than 500 MB.
 
+RHEL family and Fedora: the journal is the only log service. Many provider images also have `rsyslog` active. Then each log line is written two times, and the CIS rule `ensure_journald_and_rsyslog_not_active_together` fails. When the journal is persistent, stop `rsyslog`:
+
+```bash
+systemctl disable --now rsyslog
+systemctl is-active rsyslog
+```
+
+Result: `inactive`. The package `rsyslog` stays installed. No new lines go to `/var/log/messages` and `/var/log/secure`. Use `journalctl`, for example `journalctl -u sshd` or `journalctl -p warning -b`. fail2ban of step 11 reads the journal (`backend = systemd`).
+
+On Ubuntu, keep `rsyslog`. The Ubuntu CIS profile installs and starts it (see [chapter 03](03-workable-server.md#log-service)).
+
+The script `server/immediate.sh` examines `rsyslog` on the RHEL family and Fedora. With `--apply`, it stops `rsyslog` only if the journal is persistent.
+
 [↑ Back to TOC](#table-of-contents)
 
 ### Swap
