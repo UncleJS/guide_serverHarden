@@ -132,7 +132,7 @@ The step is the same on all OS.
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on alma9, alma10, ubuntu2404, ubuntu2604, fedora44 and fedora45. In the container, the type is a container: the result is `WARN`. systemd does not operate: the result is `WARN`.
+- `test-content.sh` runs the step in report mode on rocky10, rhel10, alma9, alma10, ubuntu2404, ubuntu2604, fedora44 and fedora45. In the container, the type is a container: the result is `WARN`. systemd does not operate: the result is `WARN`.
 - Not tested: the `PASS` of a full VM, the `FAIL` of OpenVZ and LXC, bare metal.
 
 [↑ Back to TOC](#table-of-contents)
@@ -164,7 +164,7 @@ Manual work: the reboot. The `Fix:` line gives `systemctl reboot`. The script ne
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. The test image of Ubuntu has no package lists: the result is `FAIL`, and `/etc` does not change.
+- `test-content.sh` runs the step in report mode on the eight OS. The test image of Ubuntu has no package lists: the result is `FAIL`, and `/etc` does not change.
 - `--apply` on AlmaLinux 9 and 10 and Fedora 44 (systemd containers): `dnf upgrade` ran. A second run on AlmaLinux 9 and Fedora 44 made no changes.
 - Not tested: a reboot after the updates.
 
@@ -201,7 +201,7 @@ Manual work: the host name (`hostnamectl set-hostname <name>`). If more than one
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. Without systemd, the time service gives `INFO`.
+- `test-content.sh` runs the step in report mode on the eight OS. Without systemd, the time service gives `INFO`.
 - `--apply` in systemd containers: the time service did not start on AlmaLinux 9 and 10, Ubuntu 26.04 and Fedora 44. A container cannot set the clock (for example, `chronyd` has `ConditionCapability=CAP_SYS_TIME`). The script reports these changes as failed.
 - `--apply --only 2` on AlmaLinux 9 and Ubuntu 24.04: the time service failed. The script gave `Changes that failed: 1` and exit code 1. On Ubuntu 24.04, the script added the line to `/etc/hosts` and kept the copy `/etc/hosts.<yyyy-MM-dd_HH-mm-ss>.bak`.
 - Not tested: `passwd` on a terminal, a time service that synchronizes, a change of the time zone on a server.
@@ -272,7 +272,7 @@ The script writes its values in `/etc/ssh/sshd_config.d/01-hardening.conf`.
 | `AllowUsers` | `sshd -T` | With `--admin-user`: the user is in the list, `PASS`, else `FAIL`. Without it: `PASS` if a user of the list has a key and is in the group for `sudo`, else `FAIL`. | All |
 | Port | `sshd -T` | Only with `--ssh-port`: `sshd` uses the port, `PASS`, else `FAIL`. | All |
 | Old port | `sshd -T` | Only with `--ssh-port` and a `PASS` for the port: `sshd` also uses other ports, `INFO`. Remove them after a login on the new port operates. | All |
-| Files before the drop-in | `/etc/ssh/sshd_config.d/*.conf` that sort before `01-hardening.conf` | Only if a value is `FAIL` and the drop-in exists: `WARN` with the names. `sshd` uses the first value that it reads. | All |
+| Files before the drop-in | `/etc/ssh/sshd_config.d/*.conf` that sort before `01-hardening.conf` and set `PermitRootLogin` other than `no`, `PasswordAuthentication`, `KbdInteractiveAuthentication` or `ChallengeResponseAuthentication` `yes`, or `MaxAuthTries` above 4 (lines before the first `Match`) | `FAIL` for each such file, with the settings (`Key value`, `Key=value` or `Key = value`). `sshd` uses the first value that it reads. The files of the remediation of chapter 02 (`PermitRootLogin no`) are not a problem. | All |
 | `sshd -T` error | `sshd -T` | An error: `FAIL`. | All |
 | Port number | `--ssh-port` | Only for a port that is not 22. 1024 or more: `WARN`. | All |
 | SELinux label of the port | `semanage port -l` (`ssh_port_t`) | Only for a port that is not 22, and if SELinux is on: label `PASS`, else `FAIL`. | RHEL family, Fedora |
@@ -306,6 +306,8 @@ Port <port>
 
 - `Port` comes from `--ssh-port`, if it is not 22. Without `--ssh-port`, the script keeps the `Port` lines of the file. With `--ssh-port 22`, it removes them.
 - A move to a new port (the file has no line `Port <port>`): the script keeps the `Port` lines of the file and adds `Port <port>`. If the file has no `Port` line and no other file of `sshd` has one, `sshd` uses the port 22 now. Then the script also writes `Port 22`. Thus the SSH session stays possible on the old port. The script does not remove the old port. Remove the line yourself after a login on the new port operates (chapter 01, [Optional: a different SSH port](../01-immediate-steps.md#optional-a-different-ssh-port)). If the file already has `Port <port>`, the script keeps all `Port` lines of the file.
+- A file of the row "Files before the drop-in": after the write of `01-hardening.conf`, the script copies the file to `<file>.<yyyy-MM-dd_HH-mm-ss>.bak` and puts the text `# immediate.sh <stamp> UTC, step 4:` and a space before each weak line (before the first `Match`). The other lines stay, for example `Port` and `ListenAddress`. The script reads `Key value`, `Key=value` and `Key = value`. If a package owns the file (`rpm -qf` on the RHEL family and Fedora, `dpkg -S` on Ubuntu), the script does not change it, does not write `01-hardening.conf`, and the change fails.
+- After the reload, the script examines `sshd -T` again. If `PermitRootLogin`, `PasswordAuthentication`, `KbdInteractiveAuthentication` or `MaxAuthTries` still have a weak value (for example from `/etc/ssh/sshd_config` before its `Include` line), the change fails: the script puts back the changed files and the old `01-hardening.conf` before the reload. The SSH server does not change.
 - Before the write, the script keeps a `.bak` copy. If the copy, the write, the mode, `mkdir -p /run/sshd` (Ubuntu) or `sshd -t` fails, it puts back the copy (or removes the new file). The change fails. If the script cannot put back the copy, it logs `ERROR` and the command that puts it back.
 - To load the configuration: on Ubuntu, if the port changed and `ssh.socket` is enabled, the script runs `systemctl daemon-reload` and `systemctl restart ssh.socket`. Else, if the unit `sshd` or `ssh` is active, it runs `systemctl reload`. If no unit is active, it logs the start command. It does not start the unit.
 
@@ -321,11 +323,11 @@ Port <port>
 
 The changes for `/run/sshd`, the mode and cloud-init occur also after a refusal.
 
-Manual work: the `Include` line, and the files that sort before `01-hardening.conf`. For the `Include` line: examine the files in `/etc/ssh/sshd_config.d/`, add the line at the top of `/etc/ssh/sshd_config`, run `sshd -t`, then run the script again.
+Manual work: the `Include` line, files before the drop-in that a package owns, and weak values in `/etc/ssh/sshd_config` before the `Include` line. For the `Include` line: examine the files in `/etc/ssh/sshd_config.d/`, add the line at the top of `/etc/ssh/sshd_config`, run `sshd -t`, then run the script again.
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS (the image has `openssh-server` and host keys from `ssh-keygen -A`).
+- `test-content.sh` runs the step in report mode on the eight OS (the image has `openssh-server` and host keys from `ssh-keygen -A`).
 - AlmaLinux 9, `--apply`: the drop-in was written, `sshd -t` and the reload passed. All items of step 4 were `PASS` in the report after the changes.
 - AlmaLinux 10, with an admin user without a key: the script refused the change.
 - Ubuntu 24.04, `--ssh-port 2222`: the script made `/run/sshd` and wrote `Port 2222`. It restarted `ssh.socket`, and `sshd` listened on `0.0.0.0:2222` and `[::]:2222`.
@@ -361,7 +363,7 @@ The step is the same on all OS.
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS.
+- `test-content.sh` runs the step in report mode on the eight OS.
 - Not tested: a server of a provider with its agents and keys.
 
 [↑ Back to TOC](#table-of-contents)
@@ -386,9 +388,11 @@ The SSH ports are the ports of `sshd -T` and the port of `--ssh-port`.
 | SSH ports | `ufw show added`: `allow` or `limit` with the port, or `OpenSSH` for port 22 | Each port: permitted, `PASS`, else `FAIL`. | Ubuntu |
 | Firewall active | `firewall-cmd --state` or `ufw status` | Active: `PASS`. Else `FAIL`. | All |
 | Port ranges | The ports of the default zone | A range: `WARN`. | RHEL family, Fedora |
-| `cockpit` | The services of the default zone | In the zone: `WARN`. Else `PASS`. | RHEL family, Fedora |
-| `dhcpv6-client` | The services of the default zone | In the zone: `INFO`. | RHEL family, Fedora |
-| `mdns` | The services of the default zone | In the zone: `INFO`. | RHEL family, Fedora |
+| `tailoring/firewall.allow` | Each line that is not a comment: `<port>/tcp` or `<port>/udp`, port 1 to 65535 | A line that is not valid: `FAIL`. The script does not do the other checks of this list. | All |
+| Only SSH and the listed ports | The services, ports, protocols and source ports of the default zone (permanent) | An item that is not SSH and not in `firewall.allow`, for example `cockpit`, `dhcpv6-client` or `mdns`: `FAIL`. | RHEL family, Fedora |
+| Only SSH and the listed ports | `ufw show added`: the `allow` and `limit` rules | A rule that is not SSH and not `allow <port>/<proto>` of `firewall.allow`: `FAIL`. `deny` rules are not examined. | Ubuntu |
+| Listed ports | `firewall.allow` against the ports of the zone or the rules of ufw | A port that the firewall does not permit: `FAIL`. All correct: `PASS`. | All |
+| Forward ports, rich rules | `--list-forward-ports`, `--list-rich-rules` of the default zone | Found: `INFO`. The script does not change them (chapter 04). | RHEL family, Fedora |
 
 On Fedora Workstation, the default zone is `FedoraWorkstation`. It opens the ports `1025-65535`, so the result is `WARN`.
 
@@ -403,13 +407,16 @@ On Fedora Workstation, the default zone is `FedoraWorkstation`. It opens the por
 | Defaults | `ufw default deny incoming && ufw default allow outgoing` | Ubuntu, `FAIL`. This change comes after the changes of the SSH ports. If `ufw` is active, the script refuses if `sshd -T` stops with an error or if an SSH port is not permitted. |
 | Start the firewall | `systemctl enable --now firewalld`, or `ufw --force enable` | The script refuses if `sshd -T` stops with an error (`sshd` installed) or if an SSH port is not permitted. |
 | Zone `FedoraWorkstation` | Add the SSH rules to the zone `public`, `firewall-cmd --reload`, then `firewall-cmd --set-default-zone=public` | Fedora, if the default zone is `FedoraWorkstation` and it has a port range. The script refuses if `sshd -T` stops with an error (`sshd` installed). |
-| `cockpit` | Remove the service `cockpit` from the default zone | In the zone. If `firewalld` was not installed, the script also adds this change. |
+| Only SSH and the listed ports | Add each port of `firewall.allow` that is missing. Then remove each other item. firewalld active: `firewall-cmd --permanent --zone=<zone> --remove-service=<name>` (`--remove-port`, `--remove-protocol`, `--remove-source-port`), then `firewall-cmd --reload`. Not active: `firewall-offline-cmd --zone=<zone> --remove-service-from-zone=<name>`, `--remove-port`, `--remove-protocol`, `--remove-source-port`. ufw: `ufw allow <port>/<proto>` and `ufw --force delete <rule>` (without the comment). ufw rules with a port list, a port range or special characters: the script shows them, the work is manual. | A `FAIL` of the two checks above. If `firewalld` or `ufw` was not installed, the script also adds this change. The script refuses if the rules do not permit SSH now, if `sshd -T` stops with an error, or if `firewall.allow` has a line that is not valid. firewalld: the script reloads only if the permanent rules permit SSH after the change. Only the default zone. |
 
-Manual work: port ranges in a zone that is not `FedoraWorkstation`, `dhcpv6-client`, `mdns`. Also the cloud firewall of the provider (step 0).
+Manual work: port ranges in a zone that is not `FedoraWorkstation`. Also the cloud firewall of the provider (step 0).
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS.
+- `test-content.sh` runs the step in report mode on the eight OS.
+- Rocky Linux 10.3 (VM, `firewalld` active), `--apply --only 6,7`: the zone had `cockpit`, `dhcpv6-client`, `mdns` and `8080/tcp`, and `firewall.allow` had `8443/tcp`. The script added `8443/tcp` and removed the other four items. Then the zone had `ssh` and `8443/tcp` only. A new SSH login operated.
+- Rocky Linux 10 (container, `firewalld` not active, `firewall-offline-cmd`): the script added `8443/tcp` and removed `cockpit`, `dhcpv6-client`, `mdns`, `9090/tcp`, the protocol `icmp` and the source port `1234/udp`. It kept the forward port.
+- Ubuntu 24.04 (container with `NET_ADMIN`): the script removed `allow 8080/tcp`, `allow 5353/udp` (with a comment) and `limit 9000/tcp`. It kept `allow OpenSSH`, `allow 8443/tcp comment '...'` (in `firewall.allow`), `allow in on lo`, `allow out 53/udp` and `deny 3306/tcp`. It showed `allow 80,443/tcp` as manual work.
 - AlmaLinux 9 and 10, `--apply`: the script installed `firewalld`, added the SSH rule and removed `cockpit`. `firewalld` did not start in the container. The script reports this change as failed.
 - Ubuntu 24.04, `--ssh-port 2222`: the script installed `ufw`, set the defaults, and permitted `2222` and `22`. `ufw enable` failed in the container.
 - Fedora 44: the script set the default zone `public`, with SSH.
@@ -427,11 +434,13 @@ Chapter 01: [7. Services that are not necessary](../01-immediate-steps.md#7-serv
 
 | Item | Command or file | Result |
 |------|-----------------|--------|
-| `cockpit` | `cockpit.socket` | Enabled, enabled-runtime or active: `WARN`. |
+| Cockpit installed | The unit `cockpit.socket` exists | Not installed: `FAIL`. |
+| Cockpit address | `systemctl show -p Listen cockpit.socket`, and `ss -Hltn 'sport = :9090'` | Only `127.0.0.1:9090` in both: `PASS`. Else `FAIL`. |
+| Cockpit active | `cockpit.socket` | Enabled and active: `PASS`. Else `FAIL`. |
 | `rpcbind` | `rpcbind.socket`, `rpcbind.service` | Enabled or active: `WARN`. Do not disable it for NFS version 3. |
 | `avahi-daemon` | `avahi-daemon.socket`, `avahi-daemon.service` | Enabled or active: `WARN`. On a Fedora desktop: `INFO`. |
 | `cups` | `cups.socket`, `cups.path`, `cups.service` | Enabled or active: `WARN`. On a Fedora desktop: `INFO`. |
-| No unit | The four groups above | No unit is enabled or active: `PASS`. |
+| No unit | The three groups `rpcbind`, `avahi-daemon` and `cups` | No unit is enabled or active: `PASS`. |
 | Without systemd | None | `INFO`: the script cannot examine the units. |
 | Mail server | `ss -Htuln`: TCP port 25 on an address that is not loopback | Found: `WARN`. Else `PASS`. |
 | Other open sockets | `ss -Htuln`, without loopback and the SSH ports | Found: `INFO` (`Fix: ss -tulpn`). |
@@ -441,6 +450,7 @@ Chapter 01: [7. Services that are not necessary](../01-immediate-steps.md#7-serv
 
 | Item | Change | Conditions |
 |------|--------|------------|
+| Cockpit | Install `cockpit` if necessary (RHEL family: `dnf -y --setopt=install_weak_deps=False install cockpit`; Ubuntu: `apt-get install --no-install-recommends cockpit`). Write `/etc/systemd/system/cockpit.socket.d/10-hardening.conf` (`ListenStream=` and `ListenStream=127.0.0.1:9090`), `systemctl daemon-reload`, restart `cockpit.socket` if its real socket is not only `127.0.0.1:9090`, then `systemctl enable --now cockpit.socket`. | A Cockpit item is `FAIL`. The change fails if the unit or the real socket is not only `127.0.0.1:9090` after the change. |
 | Units | `systemctl disable --now <units>` | Each group that is `WARN`. Not on a Fedora desktop for `avahi-daemon` and `cups`. |
 | Mail server | `systemctl disable --now postfix` | Only if `postfix` is active. |
 
@@ -448,9 +458,10 @@ Manual work: a mail server that is not `postfix`, and each other open socket.
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. Without systemd, the units give `INFO`.
+- `test-content.sh` runs the step in report mode on the eight OS. Without systemd, the units give `INFO`.
 - Fedora Workstation (simulated, `avahi-daemon` and `cups` on): the units stayed on, with `INFO`.
-- Not tested: the `postfix` change, an MTA that is not `postfix`.
+- Rocky Linux 10.3 (VM): `cockpit.socket` on `[::]:9090`. The script wrote the drop-in and restarted the socket. Then `ss` showed `127.0.0.1:9090` only, and Cockpit replied through the loopback address. Also: after a `daemon-reload` without a restart, the unit showed `127.0.0.1:9090` but no socket listened. The script showed `FAIL` and the change restarted the socket.
+- Not tested: the `postfix` change, an MTA that is not `postfix`, the installation of Cockpit on Ubuntu.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -492,7 +503,7 @@ Manual work: the automatic updates of GNOME Software on a Fedora desktop.
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS.
+- `test-content.sh` runs the step in report mode on the eight OS.
 - AlmaLinux 9 and 10, `--apply`: the script wrote the configuration and started `dnf-automatic.timer`.
 - Fedora 44, `--apply`: the script installed `dnf5-plugin-automatic`, copied the configuration from `/usr/share/dnf5/dnf5-plugins/automatic.conf` and started `dnf5-automatic.timer`.
 - Ubuntu 24.04 and 26.04, `--apply`: the script installed and configured `unattended-upgrades`.
@@ -535,7 +546,7 @@ Manual work:
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. In a container, the result is `INFO`.
+- `test-content.sh` runs the step in report mode on the eight OS. In a container, the result is `INFO`.
 - Not tested: `setenforce`, the change from `Disabled` and the relabel, `grubby`, AppArmor and the change of the unit `apparmor`. A container has no kernel of its own, and the step stops in a container.
 
 [↑ Back to TOC](#table-of-contents)
@@ -572,7 +583,7 @@ Manual work: the reboot for `/tmp`, swap on a file system that is not `ext4` or 
 
 **Tests.**
 
-- `test-content.sh` runs the step in report mode on the six OS. In a container, swap gives `INFO`, and `/dev/shm` is a `tmpfs` mount with the three options (`PASS`).
+- `test-content.sh` runs the step in report mode on the eight OS. In a container, swap gives `INFO`, and `/dev/shm` is a `tmpfs` mount with the three options (`PASS`).
 - AlmaLinux 9 and 10, Ubuntu 24.04 and 26.04, Fedora 44, `--apply`: the script wrote the journal file and the line for `/tmp` in `/etc/fstab`, with a `.bak` copy.
 - Fedora 44: `mount -o remount /tmp` stopped with "permission denied" in the container.
 - AlmaLinux 9 and Ubuntu 24.04, `--apply --only 10`: the script wrote the line for `/tmp` in `/etc/fstab`. The remount failed with "permission denied". The script logged `done, a reboot is necessary`, `0 failed`, and exit code 0. A second run (`WARN`) gave the same result.

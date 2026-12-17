@@ -158,12 +158,12 @@ These scripts run on a development computer with rootless Podman. They are not f
 | Script | Function | Exit codes |
 |--------|----------|------------|
 | `scripts/install.sh [--no-build]` | Examines the prerequisites: Podman is installed and rootless, the user is not `root`, the systemd user session operates. Then it calls `build.sh`. This repo has no Quadlet units, thus it installs none. | `0` complete, `1` a prerequisite is missing or the build failed, `2` usage |
-| `scripts/build.sh [<os> ...]` | Builds the test images (all six OS if you give no OS name). Then it removes the dangling images of this repo. | `0` complete, `1` the build failed, `2` usage |
+| `scripts/build.sh [<os> ...]` | Builds the test images (all eight OS if you give no OS name). Then it removes the dangling images of this repo. | `0` complete, `1` the build failed, `2` usage |
 | `scripts/lint.sh` | Runs shellcheck and markdownlint-cli2 in a `podman build` of `lint/Containerfile`. Then it removes the lint image. | `0` all checks passed, `1` a check failed, `2` usage |
 | `scripts/start.sh`, `scripts/stop.sh` | This repo has no service and no pod. The scripts tell you this. | `0`, `2` usage |
 | `scripts/restart.sh` | Calls `stop.sh`, then `start.sh`. | `0`, `2` usage |
 | `scripts/uninstall.sh [--purge] [--remove-quadlets]` | Removes the containers, the images that this repo built, the dangling images of this repo, and the pulled images of this repo (it keeps an image that a different container uses, and tells you). At the end, it examines Podman and the unit directory for leftovers. `--purge` also removes volumes, and `--remove-quadlets` also removes Quadlet units. This repo makes no volumes and no units. | `0` no leftovers, `1` leftovers found (it prints them), `2` usage |
-| `tests/test-content.sh [--keep] [<os> ...]` | For each OS (`alma9`, `alma10`, `ubuntu2404`, `ubuntu2604`, `fedora44`, `fedora45`; all six if you give no OS name), it builds a test image and runs the server scripts in a container: `immediate.sh` in report mode, `scan.sh --tailor-only`, `scan.sh` and `remediate.sh` without `--apply`. It makes sure that the scripts do not change `/etc`. It prints `PASS` or `FAIL` for each OS and step. It removes its containers and images at the end, but not with `--keep`. | `0` all passed, `1` a test failed, `2` usage |
+| `tests/test-content.sh [--keep] [<os> ...]` | For each OS (`rocky10`, `rhel10`, `alma9`, `alma10`, `ubuntu2404`, `ubuntu2604`, `fedora44`, `fedora45`; all eight if you give no OS name), it builds a test image and runs the server scripts in a container: `immediate.sh` in report mode, `scan.sh --tailor-only`, `scan.sh` and `remediate.sh` without `--apply`. It makes sure that the scripts do not change `/etc`. It prints `PASS` or `FAIL` for each OS and step. It removes its containers and images at the end, but not with `--keep`. | `0` all passed, `1` a test failed, `2` usage |
 | `tests/in-container.sh [--no-cis]` | `test-content.sh` runs it in the test container. It does not run outside a container. | |
 
 All images and containers of this repo have the label `io.unclejs.repo=guide_serverharden` and the name prefix `guide_serverharden_`. The pinned image tags are in `scripts/common.sh`.
@@ -182,7 +182,7 @@ guide_serverHarden/
 ├── 03-workable-server.md      chapter 03
 ├── 04-podman-stack.md         chapter 04
 ├── server/                    the scripts that you run on the server
-├── tailoring/                 the rules that the scan changes or removes (input of scan.sh)
+├── tailoring/                 the rules that the scan changes or removes, and firewall.allow
 ├── docs/                      the writing rules (ASD-STE100) and the reference of immediate.sh
 ├── scripts/                   the scripts for developers (Podman, not the server)
 ├── lint/                      the lint container for developers
@@ -192,7 +192,7 @@ guide_serverHarden/
 | Folder | Contents |
 |--------|----------|
 | `server/` | `immediate.sh`, `scan.sh`, `remediate.sh` and `common.sh`. See [Scripts](#scripts). |
-| `tailoring/` | The tailoring files. `server/scan.sh` makes `tailoring.xml` from them. [Chapter 03](03-workable-server.md) gives the reason for each change. |
+| `tailoring/` | The tailoring files. `server/scan.sh` makes `tailoring.xml` from them. [Chapter 03](03-workable-server.md) gives the reason for each change. Also `firewall.allow`: the ports that the firewall permits in addition to SSH (empty by default, see [chapter 01, step 6](01-immediate-steps.md#only-ssh-and-the-listed-ports)). |
 | `docs/` | [ste100-checklist.md](docs/ste100-checklist.md): the rules for the text of the guide and of the scripts. [immediate-reference.md](docs/immediate-reference.md): the checks, the fixes and the tests of each step of `server/immediate.sh`. |
 | `scripts/` | The scripts for developers. See [Scripts for developers](#scripts-for-developers). |
 | `lint/` | `Containerfile` for the lint of the scripts and the Markdown files. |

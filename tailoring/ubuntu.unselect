@@ -7,3 +7,6 @@
 
 grub2_password        # The VPS starts through the console of the provider. A boot loader password can stop a recovery from that console. Physical access is not possible on a VPS.
 grub2_uefi_password   # The same reason as grub2_password, for a VPS that starts with UEFI.
+service_systemd-journal-upload_enabled   # A single VPS has no log server. The service fails at each start. Remove the three lines if you have a log server, and set its URL.
+systemd_journal_upload_url               # The fix writes the placeholder URL=remotelogserver. There is no log server.
+systemd_journal_upload_server_tls        # The certificates for the upload to a log server. There is no log server.

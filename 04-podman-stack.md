@@ -139,7 +139,7 @@ The stack operates as a dedicated user. That user is not the admin user, and it 
    grep '^<stack-user>:' /etc/subuid /etc/subgid
    ```
 
-   Result: one line in each file, in the format `<stack-user>:<start>:65536`. `useradd` adds the ranges automatically. The start value is different for each OS, for example `100000` on AlmaLinux 9, `524288` on AlmaLinux 10 and Fedora, and `165536` on Ubuntu, when other users already have a range.
+   Result: one line in each file, in the format `<stack-user>:<start>:65536`. `useradd` adds the ranges automatically. The start value is different for each OS, for example `100000` on AlmaLinux 9, `524288` on Rocky Linux 10, RHEL 10, AlmaLinux 10 and Fedora, and `165536` on Ubuntu, when other users already have a range.
 
 3. If a line is missing, add a range that no other user has. Then tell Podman about the new range:
 
@@ -273,6 +273,8 @@ Rootless Podman uses `pasta` for the network of the pod. `pasta` opens each publ
 
 2. Open a port of the application in the firewall only if clients connect to that port directly. For the ports `443` and `80`, see the subsequent sections.
 
+   Also add each port that you open to `tailoring/firewall.allow` (one line, `<port>/tcp`). Step 6 of `server/immediate.sh` removes from the firewall each port that is not SSH and not in that file (see [chapter 01, step 6](01-immediate-steps.md#only-ssh-and-the-listed-ports)).
+
    RHEL family and Fedora:
 
    ```bash
@@ -295,7 +297,7 @@ firewall-cmd --list-all
 ufw status verbose
 ```
 
-Use the command for your firewall. Result: the SSH port and the ports of the application. `<db-port>` is not in the list.
+Use the command for your firewall. Result: the SSH port and the ports of the application. `<db-port>` is not in the list. `server/immediate.sh --only 6` shows `PASS` for the firewall.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -347,7 +349,7 @@ RHEL family and Fedora. These commands use the default zone. On Fedora Server, t
    firewall-cmd --reload
    ```
 
-Do not open `<https-port>` and `<http-port>` with `--add-port`. firewalld accepts the redirected connections automatically. The high ports stay closed from the internet.
+Do not open `<https-port>` and `<http-port>` with `--add-port`. firewalld accepts the redirected connections automatically. The high ports stay closed from the internet. Step 6 of `server/immediate.sh` keeps the forward ports, the rich rules and the policy. They are not necessary in `tailoring/firewall.allow`.
 
 A redirect in the zone does not change connections from the server itself. If a program on the server connects to `https://<server>/`, add a policy for the traffic of the host (optional).
 
@@ -418,6 +420,8 @@ Ubuntu 24.04 and 26.04. ufw reads the file `/etc/ufw/before.rules` for IPv4 and 
    ufw allow <http-port>/tcp
    ```
 
+   Also add `<https-port>/tcp` and `<http-port>/tcp` to `tailoring/firewall.allow`. Else step 6 of `server/immediate.sh` removes these rules.
+
 4. Load the configuration:
 
    ```bash
@@ -460,7 +464,7 @@ This block was tested on Ubuntu 24.04 (ufw 0.36.2) for IPv4 and for `[::1]`. Ubu
    ```
 
 2. Publish `443` and `80` in the `.pod` unit, for example `PublishPort=443:<https-port>`.
-3. Open `443` and `80` in the firewall, as in [step 5](#5-firewall-and-published-ports).
+3. Open `443` and `80` in the firewall, and add `443/tcp` and `80/tcp` to `tailoring/firewall.allow`, as in [step 5](#5-firewall-and-published-ports).
 
 Make sure:
 
@@ -474,7 +478,7 @@ Result: `net.ipv4.ip_unprivileged_port_start = 80`.
 
 ### IP forward
 
-The CIS profile sets IP forwarding to off: `net.ipv4.ip_forward = 0` and `net.ipv6.conf.all.forwarding = 0`. On AlmaLinux 10, it also sets the values for `default`. The remediation of [chapter 02](02-openscap-cis-l1.md) writes these values in `/etc/sysctl.d/`. Ubuntu 26.04 and Fedora have no CIS scan. On them, the remediation does not change these values.
+The CIS profile sets IP forwarding to off: `net.ipv4.ip_forward = 0` and `net.ipv6.conf.all.forwarding = 0`. On Rocky Linux 10, RHEL 10 and AlmaLinux 10, it also sets the values for `default`. The remediation of [chapter 02](02-openscap-cis-l1.md) writes these values in `/etc/sysctl.d/`. Ubuntu 26.04 and Fedora have no CIS scan. On them, the remediation does not change these values.
 
 On all operating systems of this chapter, a rootless stack with the default network of a pod operates with IP forwarding off:
 
@@ -521,7 +525,7 @@ The CIS profile applies only to the RHEL family and Ubuntu 24.04. Ubuntu 24.04 c
 
 Rootless Podman makes a user namespace for each container. If `user.max_user_namespaces` is `0`, rootless Podman does not operate.
 
-The CIS Level 1 Server profile does not set this parameter. In release 0.1.82, the rule `sysctl_user_max_user_namespaces` is in the profiles `cui` and `ospp` of AlmaLinux 9. It is not in the profiles `stig` and `anssi`, and it is in no profile of AlmaLinux 10. The content for Ubuntu 24.04 does not have this rule. Ubuntu 26.04 and Fedora have no CIS scan, thus the kernel default applies. If you use a different profile or a different tailoring, make sure that it does not set the value `0`.
+The CIS Level 1 Server profile does not set this parameter. In release 0.1.82, the rule `sysctl_user_max_user_namespaces` is in the profiles `cui` and `ospp` of AlmaLinux 9. It is not in the profiles `stig` and `anssi`. In the content for Rocky Linux 10, RHEL 10 (0.1.83) and AlmaLinux 10, no profile selects it. The content for Ubuntu 24.04 does not have this rule. Ubuntu 26.04 and Fedora have no CIS scan, thus the kernel default applies. If you use a different profile or a different tailoring, make sure that it does not set the value `0`.
 
 Make sure:
 
@@ -733,10 +737,10 @@ All supported operating systems use cgroups v2. Rootless Podman can set a limit 
 
 | OS | systemd | Default controllers for the user |
 |----|---------|----------------------------------|
-| AlmaLinux 9 | 252 | `memory pids` |
+| Rocky Linux 10, RHEL 10 | 257 | `memory pids cpu` |
 | Rocky Linux 9, RHEL 9 (not tested) | 252 | `memory pids` (the same systemd version as AlmaLinux 9) |
+| AlmaLinux 9 | 252 | `memory pids` |
 | AlmaLinux 10 | 257 | `memory pids cpu` |
-| Rocky Linux 10, RHEL 10 | 257 | `memory pids cpu` (the controllers were not examined, the same systemd version as AlmaLinux 10) |
 | Ubuntu 24.04 | 255 | `memory pids cpu` |
 | Ubuntu 26.04 | 259 | `memory pids cpu` |
 | Fedora Linux 44 | 259 | `memory pids cpu` |

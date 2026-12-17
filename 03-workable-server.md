@@ -23,6 +23,7 @@ Rules for this chapter:
   - [Rule counts](#rule-counts)
 - [Tailored rules: reason, risk and control](#tailored-rules-reason-risk-and-control)
   - [Boot loader password](#boot-loader-password)
+  - [Upload of the journal](#upload-of-the-journal)
   - [Firewall value on Ubuntu](#firewall-value-on-ubuntu)
 - [Values that stay](#values-that-stay)
 - [Effects on the daily work](#effects-on-the-daily-work)
@@ -66,12 +67,14 @@ Rules for this chapter:
 
 ## What the tailoring changes
 
-The tailoring of this guide is small. It removes the boot loader password, and on Ubuntu it sets the firewall to `ufw`.
+The tailoring of this guide is small. It removes the boot loader password, it removes the upload of the journal to a log server, and on Ubuntu it sets the firewall to `ufw`.
 All other rules of the CIS Level 1 Server profile stay selected. All other values of the profile stay.
 
 | File | Line | OS | Effect |
 |------|------|----|--------|
 | `tailoring/rhel.unselect` | `grub2_password` | RHEL family | The scan and the fix script do not use the boot loader password. |
+| `tailoring/rhel.unselect` | `service_systemd-journal-upload_enabled` | RHEL family | The fix script does not enable `systemd-journal-upload.service`. A single VPS has no log server. |
+| `tailoring/ubuntu.unselect` | `service_systemd-journal-upload_enabled`, `systemd_journal_upload_url`, `systemd_journal_upload_server_tls` | Ubuntu 24.04 | The same. The fix does not write the placeholder `URL=remotelogserver`. |
 | `tailoring/ubuntu.unselect` | `grub2_password` | Ubuntu 24.04 | The same. |
 | `tailoring/ubuntu.unselect` | `grub2_uefi_password` | Ubuntu 24.04 | The same, for a VPS that starts with UEFI. |
 | `tailoring/rhel.values` | (no line) | RHEL family | The values of the profile stay. |
@@ -87,13 +90,13 @@ The tailored profile has all rules of the profile, less the rules of the file `.
 
 | OS | Tailored profile ID | Rules of the tailored profile |
 |----|---------------------|-------------------------------|
-| Rocky Linux 10, RHEL 10 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 323 of 324 |
+| Rocky Linux 10, RHEL 10 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 322 of 324 |
 | Rocky Linux 9, RHEL 9 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | Not tested |
 | AlmaLinux 9 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 294 of 295 |
-| AlmaLinux 10 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 323 of 324 |
-| Ubuntu 24.04 | `xccdf_org.ssgproject.content_profile_cis_level1_server_customized` | 406 of 408 |
+| AlmaLinux 10 | `xccdf_org.ssgproject.content_profile_cis_server_l1_customized` | 322 of 324 |
+| Ubuntu 24.04 | `xccdf_org.ssgproject.content_profile_cis_level1_server_customized` | 403 of 408 |
 
-The RHEL family has one file for versions 9 and 10. Each tested datastream has the rule `grub2_password`. Thus one rule is not selected on each version.
+The RHEL family has one file for versions 9 and 10. The profile of version 10 has both rules of the file. The profile of AlmaLinux 9 has only `grub2_password`: it does not select `service_systemd-journal-upload_enabled`. Thus one rule is not selected on AlmaLinux 9, and two rules on version 10.
 For Rocky Linux 9 and RHEL 9, expect one rule that is not selected, and a number of rules near the number of AlmaLinux 9.
 
 [↑ Back to TOC](#table-of-contents)
@@ -117,6 +120,38 @@ Rules: `grub2_password` (RHEL family and Ubuntu 24.04) and `grub2_uefi_password`
 | Compensating control 2 | The rules `ensure_root_password_configured` (RHEL family) and `ensure_root_access_controlled` (Ubuntu) stay selected. With a root password, rescue mode and emergency mode ask for that password. See [Root password](#root-password). |
 | Compensating control 3 | The provider and each person with the provider account can start a rescue image or mount the disk. A boot loader password does not stop this. Thus the boot loader password adds little protection on a VPS. |
 | Advantage for the recovery | You can add `systemd.unit=rescue.target` to the boot entry from the console. See [The server does not start](#the-server-does-not-start). |
+
+[↑ Back to TOC](#table-of-contents)
+
+### Upload of the journal
+
+Rules: `service_systemd-journal-upload_enabled` (RHEL family version 10 and Ubuntu 24.04), `systemd_journal_upload_url` and `systemd_journal_upload_server_tls` (Ubuntu 24.04). The profile of AlmaLinux 9 does not select these rules.
+
+| Item | Text |
+|------|------|
+| What the rule does | The rule wants the service `systemd-journal-upload.service` enabled and active. The service sends the journal to a log server. |
+| Reason for the change | A single VPS has no log server. On the RHEL family, the fix enables the service, but it does not set the URL of a log server. On Ubuntu 24.04, the fix writes the placeholder `URL=remotelogserver` in `/etc/systemd/journal-upload.conf.d/60-journald_upload.conf`, and the upload fails too. Without the URL in `/etc/systemd/journal-upload.conf`, the service fails at each start, and `systemctl --failed` shows it. The rule stays `fail` in each scan. The test on a Rocky Linux 10 VM showed this. A container test cannot show it: the fix does nothing in a container. |
+| Risk | The logs are only on the server. A person who gets root access can change or remove them. |
+| Compensating control 1 | The journal is persistent (rule `journald_storage`, and chapter 01, [step 10](01-immediate-steps.md#journal)). The rules for the journal and the log files stay selected. |
+| Compensating control 2 | Put `/var/log/journal` in the backup. Then a copy of the logs is outside the server. See [Backups](#backups). |
+| If you have a log server | Remove the lines from `tailoring/rhel.unselect` or `tailoring/ubuntu.unselect`. Set `URL=` in `/etc/systemd/journal-upload.conf` and the certificates, then run the remediation again. |
+
+The rules `package_systemd-journal-remote_installed` and `socket_systemd-journal-remote_disabled` stay selected. The package is installed, and the socket that receives logs stays off.
+
+A server that had the remediation before this change has the service enabled. Disable it:
+
+```bash
+systemctl disable --now systemd-journal-upload.service
+systemctl reset-failed systemd-journal-upload.service
+```
+
+On Ubuntu 24.04, also remove the placeholder file:
+
+```bash
+rm -f /etc/systemd/journal-upload.conf.d/60-journald_upload.conf
+```
+
+Result: `systemctl --failed` does not show the service.
 
 [↑ Back to TOC](#table-of-contents)
 
@@ -147,7 +182,7 @@ The tailoring does not change these values. The values come from the profile. Th
 | Shell timeout (`TMOUT`) | 900 seconds (15 minutes) | 900 seconds (15 minutes) |
 | umask | `027` | `027` |
 | Minimum password length | 14 | 14 |
-| Password hash (`ENCRYPT_METHOD` in `/etc/login.defs`) | SHA512 (AlmaLinux 9), YESCRYPT (AlmaLinux 10) | SHA512 |
+| Password hash (`ENCRYPT_METHOD` in `/etc/login.defs`) | YESCRYPT (Rocky Linux 10, RHEL 10, AlmaLinux 10), SHA512 (AlmaLinux 9) | SHA512 |
 | SSH `ClientAliveInterval` | 300 seconds | 300 seconds |
 | SSH `ClientAliveCountMax` | 1 | 3 |
 | SSH `MaxAuthTries` | 4 | 4 |
@@ -233,11 +268,11 @@ Use this table for the decision. It gives more detail for the rules without a fi
 
 ### Lists for each operating system
 
-The rules without an automatic fix in the content 0.1.82, for the tailored profile:
+The rules without an automatic fix for the tailored profile. The content is 0.1.83 on Rocky Linux 10 and RHEL 10, and 0.1.82 on AlmaLinux and Ubuntu:
 
-| Group | AlmaLinux 9 | AlmaLinux 10 | Ubuntu 24.04 |
+| Group | AlmaLinux 9 | Rocky Linux 10, RHEL 10, AlmaLinux 10 | Ubuntu 24.04 |
 |-------|-------------|--------------|--------------|
-| [Accounts and groups](#accounts-and-groups) | `accounts_password_all_shadowed`, `accounts_password_last_change_is_in_past`, `accounts_root_gid_zero`, `account_unique_id`, `account_unique_name`, `gid_passwd_group_same`, `groups_no_zero_gid_except_root`, `group_unique_id`, `no_invalid_shell_accounts_unlocked` | The same, and `group_unique_name` | The same as AlmaLinux 10 |
+| [Accounts and groups](#accounts-and-groups) | `accounts_password_all_shadowed`, `accounts_password_last_change_is_in_past`, `accounts_root_gid_zero`, `account_unique_id`, `account_unique_name`, `gid_passwd_group_same`, `groups_no_zero_gid_except_root`, `group_unique_id`, `no_invalid_shell_accounts_unlocked` | The same, and `group_unique_name` | The same as version 10 |
 | [Root password](#root-password) | `ensure_root_password_configured` | `ensure_root_password_configured` | `ensure_root_access_controlled` |
 | [File ownership and files in home directories](#file-ownership-and-files-in-home-directories) | `file_permissions_ungroupowned`, `no_files_unowned_by_user`, `no_forward_files`, `no_netrc_files` | `no_files_or_dirs_ungroupowned`, `no_files_or_dirs_unowned_by_user`, `no_forward_files`, `no_netrc_files`, `no_rhost_files` | `file_permissions_ungroupowned`, `no_files_unowned_by_user`, `no_forward_files`, `no_netrc_files` |
 | [PATH of root](#path-of-root) | `accounts_root_path_dirs_no_write`, `no_dirs_unowned_by_root`, `root_path_all_dirs`, `root_path_no_dot` | `accounts_root_path_dirs_no_write`, `root_path_no_dot` | The same as AlmaLinux 9 |
@@ -251,7 +286,7 @@ The rules without an automatic fix in the content 0.1.82, for the tailored profi
 
 A new version of the content can add a fix or remove one. Always use the `IS MISSING` lines of your own fix script.
 
-Rocky Linux 10 and RHEL 10 (content 0.1.83) have the same 24 rules as the column AlmaLinux 10. This was tested in containers.
+Rocky Linux 10, RHEL 10 and AlmaLinux 10 have the same 24 rules. This was tested in containers.
 Rocky Linux 9 and RHEL 9 were not tested. Expect the list of the column AlmaLinux 9. Use the procedure of each group for all operating systems of the RHEL family.
 
 [↑ Back to TOC](#table-of-contents)
@@ -586,7 +621,7 @@ These rules have no automatic fix. Examine them by hand.
 |------|---------|---------|
 | `firewall_single_service_active` | `systemctl is-active ufw nftables iptables` | Only `ufw` must be `active`. Stop the others: `systemctl disable --now <unit>`. |
 | `set_ufw_default_rule` | `ufw status verbose` | The line `Default:` must show `deny (incoming)`. |
-| `ufw_rules_for_open_ports` | Compare `ss -tulpn` with `ufw status`. | Each port on an address that is not loopback must have a rule `allow` or `deny`. Add the rule, or set the service to `127.0.0.1`. |
+| `ufw_rules_for_open_ports` | Compare `ss -tulpn` with `ufw status`. | Each port on an address that is not loopback must have a rule `allow` or `deny`. Add the rule, or set the service to `127.0.0.1`. For an `allow` rule, also add the port to `tailoring/firewall.allow`. Else step 6 of `server/immediate.sh` removes the rule. It keeps `deny` rules. |
 
 Chapter 01 sets `ufw default allow outgoing`. If `set_ufw_default_rule` fails because of the outgoing policy, decide:
 
@@ -594,6 +629,8 @@ Chapter 01 sets `ufw default allow outgoing`. If `set_ufw_default_rule` fails be
 - Or set `ufw default deny outgoing`, and add an `allow out` rule for each connection that the server makes. Make sure of this on a test VPS first.
 
 The result of the outgoing policy was not tested with a scan.
+
+Step 6 of `server/immediate.sh` keeps the loopback rules of `set_ufw_loopback_traffic` and the `allow out` rules. It removes each other incoming `allow` rule that is not SSH and not in `tailoring/firewall.allow` (see [chapter 01, step 6](01-immediate-steps.md#only-ssh-and-the-listed-ports)).
 
 For the ports of a rootless Podman stack, see [chapter 04](04-podman-stack.md#5-firewall-and-published-ports).
 
@@ -1224,6 +1261,7 @@ Also put these items in the backup:
 
 - The files of `tailoring/`, and the list `/root/hardening/known-failures.txt`.
 - The files that you changed by hand: `/etc/ssh/sshd_config.d/01-hardening.conf`, the firewall configuration, `/etc/logrotate.d/sudo-log` and the units of the disk space alarm.
+- The journal `/var/log/journal`. The server sends no logs to a log server (see [Upload of the journal](#upload-of-the-journal)).
 
 Do not put the reports and the ARF files of the scan in a backup that other persons can read. See [Keep the reports safe](02-openscap-cis-l1.md#keep-the-reports-safe).
 
